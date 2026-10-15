@@ -1,0 +1,434 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: machineconfigsets.talos.netic.dk
+spec:
+  group: talos.netic.dk
+  names:
+    kind: MachineConfigSet
+    listKind: MachineConfigSetList
+    plural: machineconfigsets
+    shortNames:
+    - mcs
+    singular: machineconfigset
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.clusterRef.name
+      name: Cluster
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.rollout.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.rollout.currentNode
+      name: Node
+      type: string
+    - jsonPath: .status.lastAppliedRevision
+      name: Revision
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: MachineConfigSet applies the machine configuration in a source
+          path to the nodes of one TalosCluster.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MachineConfigSetSpec is the desired machine configuration
+              of one cluster's nodes.
+            properties:
+              clusterRef:
+                description: LocalObjectReference names an object in the referencing
+                  object's namespace.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              interval:
+                default: 10m
+                description: Interval between drift checks when the source does not
+                  change.
+                type: string
+              path:
+                description: |-
+                  Path in the artifact to the directory with one subdirectory per node,
+                  such as reconciliation/clusters/<cluster>/.generated/talos.
+                minLength: 1
+                type: string
+              rollout:
+                description: RolloutPolicy controls how changes reach nodes.
+                properties:
+                  approvedReboot:
+                    description: ApprovedReboot approves the disruptive part of one
+                      rollout, by digest.
+                    properties:
+                      digest:
+                        description: Digest is the rollout digest reported in the
+                          ApprovalRequired condition.
+                        pattern: ^sha256:[a-f0-9]{64}$
+                        type: string
+                    required:
+                    - digest
+                    type: object
+                  drain:
+                    description: DrainPolicy controls node draining before a reboot.
+                    properties:
+                      timeout:
+                        default: 30m
+                        description: Timeout for all evictions on one node to complete.
+                          Size it for VM live migration on hypervisors.
+                        type: string
+                    type: object
+                  healthChecks:
+                    description: HealthCheckPolicy gates progression from one node
+                      to the next.
+                    properties:
+                      checks:
+                        items:
+                          description: |-
+                            HealthCheck is a CEL expression evaluated against objects in the target cluster.
+                            The expression sees the object as `object` and must return a bool.
+                          properties:
+                            apiVersion:
+                              type: string
+                            expr:
+                              minLength: 1
+                              type: string
+                            kind:
+                              type: string
+                            labelSelector:
+                              description: |-
+                                A label selector is a label query over a set of resources. The result of matchLabels and
+                                matchExpressions are ANDed. An empty label selector matches all objects. A null
+                                label selector matches no objects.
+                              properties:
+                                matchExpressions:
+                                  description: matchExpressions is a list of label
+                                    selector requirements. The requirements are ANDed.
+                                  items:
+                                    description: |-
+                                      A label selector requirement is a selector that contains values, a key, and an operator that
+                                      relates the key and values.
+                                    properties:
+                                      key:
+                                        description: key is the label key that the
+                                          selector applies to.
+                                        type: string
+                                      operator:
+                                        description: |-
+                                          operator represents a key's relationship to a set of values.
+                                          Valid operators are In, NotIn, Exists and DoesNotExist.
+                                        type: string
+                                      values:
+                                        description: |-
+                                          values is an array of string values. If the operator is In or NotIn,
+                                          the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                          the values array must be empty. This array is replaced during a strategic
+                                          merge patch.
+                                        items:
+                                          type: string
+                                        type: array
+                                        x-kubernetes-list-type: atomic
+                                    required:
+                                    - key
+                                    - operator
+                                    type: object
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                matchLabels:
+                                  additionalProperties:
+                                    type: string
+                                  description: |-
+                                    matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                    map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                    operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                  type: object
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            name:
+                              type: string
+                            namespace:
+                              type: string
+                          required:
+                          - apiVersion
+                          - expr
+                          - kind
+                          type: object
+                        type: array
+                      rebootStabilizationPeriod:
+                        default: 60s
+                        description: RebootStabilizationPeriod after a node returns
+                          from a reboot.
+                        type: string
+                      stabilizationPeriod:
+                        default: 30s
+                        description: StabilizationPeriod after a non-disruptive apply.
+                        type: string
+                      timeout:
+                        default: 10m
+                        type: string
+                    type: object
+                  rebootPolicy:
+                    default: Manual
+                    description: RebootPolicy says whether the controller may reboot
+                      nodes after an approval.
+                    enum:
+                    - Never
+                    - Manual
+                    type: string
+                  rebootTimeout:
+                    default: 20m
+                    description: RebootTimeout bounds how long a node may take to
+                      return after a reboot.
+                    type: string
+                type: object
+              sourceRef:
+                description: SourceReference points at a Flux source.
+                properties:
+                  kind:
+                    default: GitRepository
+                    enum:
+                    - GitRepository
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace of the source. Defaults to the MachineConfigSet's namespace.
+                      The controller accepts only namespaces it is configured to trust.
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+              suspend:
+                description: Suspend stops all reconciliation, including drift detection.
+                type: boolean
+            required:
+            - clusterRef
+            - path
+            - sourceRef
+            type: object
+          status:
+            description: MachineConfigSetStatus is the observed state of a MachineConfigSet.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              lastAppliedDigest:
+                description: LastAppliedDigest is the digest of the last completed
+                  rollout.
+                type: string
+              lastAppliedRevision:
+                description: LastAppliedRevision is the source revision of the last
+                  completed rollout.
+                type: string
+              lastHandledResume:
+                description: LastHandledResume is the last value of the resume annotation
+                  acted on.
+                type: string
+              nodes:
+                description: Nodes is bounded by the node set in the source.
+                items:
+                  description: NodeStatus is the state of one node. It never holds
+                    configuration content.
+                  properties:
+                    address:
+                      description: Address is the last Talos API address that answered
+                        for this node.
+                      type: string
+                    appliedDigest:
+                      type: string
+                    bootID:
+                      description: BootID observed before a reboot was requested,
+                        to recognise the node came back.
+                      type: string
+                    cordonedByController:
+                      description: |-
+                        CordonedByController records that this controller cordoned the node,
+                        so it only ever uncordons what it cordoned.
+                      type: boolean
+                    desiredDigest:
+                      type: string
+                    healthySince:
+                      description: HealthySince is when health checks last started
+                        passing continuously.
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    name:
+                      type: string
+                    phase:
+                      description: NodePhase is the phase of one node within a rollout.
+                      type: string
+                    phaseStartTime:
+                      description: |-
+                        PhaseStartTime is when the node entered its current phase. Timeouts and
+                        stabilisation periods count from it.
+                      format: date-time
+                      type: string
+                    rebootPaths:
+                      description: RebootPaths are the configuration paths that made
+                        the change disruptive, at most 10.
+                      items:
+                        type: string
+                      maxItems: 10
+                      type: array
+                    rebootRequired:
+                      description: RebootRequired lists that the pending change contains
+                        paths that need a reboot.
+                      type: boolean
+                    role:
+                      type: string
+                  required:
+                  - name
+                  - phase
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              observedGeneration:
+                format: int64
+                type: integer
+              rollout:
+                description: |-
+                  RolloutStatus describes the active or last rollout. A rollout is pinned to one
+                  source revision and one digest, and a newer revision waits until it ends.
+                properties:
+                  completedAt:
+                    format: date-time
+                    type: string
+                  currentNode:
+                    type: string
+                  digest:
+                    description: |-
+                      Digest identifies the rollout: sha256 over the sorted node names and the
+                      digests of their resolved configurations. Approvals name this value.
+                    type: string
+                  message:
+                    type: string
+                  phase:
+                    description: RolloutPhase is the phase of a whole rollout.
+                    enum:
+                    - Progressing
+                    - AwaitingApproval
+                    - Paused
+                    - Failed
+                    - Completed
+                    type: string
+                  requiresReboot:
+                    description: RequiresReboot is true when any node in the rollout
+                      needs a reboot.
+                    type: boolean
+                  revision:
+                    description: Revision of the source artifact the rollout is pinned
+                      to.
+                    type: string
+                  snapshotName:
+                    description: |-
+                      SnapshotName is the ConfigMap holding the pinned, tokenized configurations,
+                      so a restarted controller continues with exactly what it started with.
+                    type: string
+                  startedAt:
+                    format: date-time
+                    type: string
+                required:
+                - digest
+                - phase
+                - revision
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
