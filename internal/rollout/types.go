@@ -33,6 +33,11 @@ type Desired struct {
 type Observation struct {
 	// TalosReachable is false when the node's Talos API did not answer.
 	TalosReachable bool
+	// Address is the Talos API address that answered, empty when unreachable.
+	// Decide records it in NodeStatus.Address, which section 7.1 of the plan
+	// needs when a change moves a node's address. When it is empty, Decide
+	// falls back to the desired address for a node it has no address for.
+	Address string
 
 	// InSync is true when the active configuration equals the desired one.
 	InSync bool
@@ -51,9 +56,11 @@ type Observation struct {
 	// Unschedulable mirrors the Node's spec.unschedulable.
 	Unschedulable bool
 
-	// DrainDone and DrainBlockedBy come from the last drain step, if one ran.
+	// DrainDone, DrainBlockedBy and DrainMigrating come from the last drain step,
+	// if one ran. Migrating pods are live-migrating VMs: progress, not a block.
 	DrainDone      bool
 	DrainBlockedBy []string
+	DrainMigrating []string
 
 	// EtcdMember is true for control-plane nodes; EtcdHealthy only means anything then.
 	EtcdMember  bool

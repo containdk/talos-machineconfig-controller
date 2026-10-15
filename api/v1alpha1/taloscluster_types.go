@@ -87,7 +87,3 @@ type TalosClusterList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []TalosCluster `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&TalosCluster{}, &TalosClusterList{})
-}

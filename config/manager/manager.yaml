@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: talos-machineconfig-controller
+  namespace: talos-system
+  labels:
+    app.kubernetes.io/name: talos-machineconfig-controller
+spec:
+  # Two replicas with leader election: one reconciles, the other takes over.
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: talos-machineconfig-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: talos-machineconfig-controller
+    spec:
+      serviceAccountName: talos-machineconfig-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: talos-machineconfig-controller
+      containers:
+        - name: controller
+          image: controller
+          args:
+            - --leader-elect
+            - --metrics-bind-address=:8080
+            - --health-probe-bind-address=:8081
+            # The only namespace whose Flux sources a MachineConfigSet may reference.
+            - --allowed-source-namespaces=flux-system
+          env:
+            # Lets the controller recognise the node it runs on and never reboot it.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # The root filesystem is read-only; libraries that need scratch space use /tmp.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

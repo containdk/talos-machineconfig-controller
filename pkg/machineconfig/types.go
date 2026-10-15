@@ -53,6 +53,8 @@ type Secrets struct {
 }
 
 // Secret keys in the cluster Secret.
+//
+//nolint:gosec // G101: key names, not credentials.
 const (
 	SecretKeyTalosSecrets     = "talos-secrets.yaml"
 	SecretKeyBootstrapSecrets = "bootstrap-secrets.yaml"

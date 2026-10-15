@@ -24,6 +24,9 @@ type DrainResult struct {
 	Remaining int
 	// BlockedBy names pods whose eviction was refused, such as by a PodDisruptionBudget.
 	BlockedBy []string
+	// Migrating names KubeVirt virt-launcher pods whose eviction started a live
+	// migration. They count in Remaining but are not blocked.
+	Migrating []string
 	// Done is true when no pod that must leave remains.
 	Done bool
 }

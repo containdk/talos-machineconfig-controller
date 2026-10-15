@@ -1,0 +1,138 @@
+package machineconfig
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/neticdk/go-stdlib/assert"
+	"github.com/neticdk/go-stdlib/require"
+)
+
+func tokenizedWorker(t *testing.T) string { return tokenized(t, RoleWorker) }
+
+func tokenizedControlPlane(t *testing.T) string { return tokenized(t, RoleControlPlane) }
+
+func tokenized(t *testing.T, role Role) string {
+	t.Helper()
+	composed, err := Compose(composeOpts(role, "v1.14", PlaceholderSecrets(), testPatches))
+	require.NoError(t, err)
+	tokenized, err := Tokenize(composed)
+	require.NoError(t, err)
+	return string(tokenized)
+}
+
+func TestResolveFailsOnAnUnresolvedToken(t *testing.T) {
+	realSecrets := testRealBundle(t)
+	base := tokenizedWorker(t)
+	withoutTrustd := strings.Replace(string(realSecrets), "trustdinfo:", "trustdinfo: {}\nunused:", 1)
+
+	tests := []struct {
+		name      string
+		tokenized string
+		secrets   Secrets
+		wantToken string
+	}{
+		{
+			name:      "missing bootstrap secret",
+			tokenized: base,
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: []byte("ext:\n  token: x\n")},
+			wantToken: "${bootstrap-secret:registry.password}",
+		},
+		{
+			name:      "no bootstrap secrets at all",
+			tokenized: base,
+			secrets:   Secrets{TalosSecrets: realSecrets},
+			wantToken: "${bootstrap-secret:ext.token}",
+		},
+		{
+			name:      "bundle without the value",
+			tokenized: base,
+			secrets:   Secrets{TalosSecrets: []byte(withoutTrustd), BootstrapSecrets: testBootstrapSecrets},
+			wantToken: "${talos-secret:trustdinfo.token}",
+		},
+		{
+			// Such a bundle composes a different KubeEtcdEncryptionConfig, which
+			// tokens cannot express, so it must fail rather than resolve.
+			name:      "bundle with an AES-CBC instead of a secretbox secret",
+			tokenized: tokenizedControlPlane(t),
+			secrets: Secrets{
+				TalosSecrets:     []byte(strings.Replace(string(realSecrets), "secretboxencryptionsecret", "aescbcencryptionsecret", 1)),
+				BootstrapSecrets: testBootstrapSecrets,
+			},
+			wantToken: "${talos-secret:secrets.secretboxencryptionsecret}",
+		},
+		{
+			name:      "talos-secret token outside a secret field",
+			tokenized: strings.Replace(base, "hostname: node-1", "hostname: ${talos-secret:cluster.id}", 1),
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: testBootstrapSecrets},
+			wantToken: "${talos-secret:cluster.id}",
+		},
+		{
+			name:      "malformed bootstrap token",
+			tokenized: strings.Replace(base, "hostname: node-1", "hostname: ${bootstrap-secret:nogroup}", 1),
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: testBootstrapSecrets},
+			wantToken: "${bootstrap-secret:nogroup}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Resolve([]byte(tt.tokenized), tt.secrets)
+			require.ErrorIs(t, err, ErrUnresolvedToken)
+			assert.Contains(t, err.Error(), tt.wantToken)
+		})
+	}
+}
+
+// Error messages must never carry a secret value.
+func TestResolveErrorsCarryNoSecret(t *testing.T) {
+	realSecrets := testRealBundle(t)
+	leaves := bundleLeaves(t, realSecrets)
+	base := tokenizedWorker(t)
+
+	tests := []struct {
+		name      string
+		tokenized string
+		secrets   Secrets
+	}{
+		{
+			name:      "invalid value after resolution",
+			tokenized: strings.Replace(base, "endpoint: https://10.0.0.10:6443", "endpoint: ${bootstrap-secret:ext.token}", 1),
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: testBootstrapSecrets},
+		},
+		{
+			name:      "token placed in a typed field",
+			tokenized: strings.Replace(base, "kind: KubePrismConfig\nport: 7445", "kind: KubePrismConfig\nport: ${bootstrap-secret:ext.token}", 1),
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: testBootstrapSecrets},
+		},
+		{
+			name:      "unparsable bootstrap secrets",
+			tokenized: base,
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: []byte("ext: [plain-token-value")},
+		},
+		{
+			name:      "unparsable bundle",
+			tokenized: base,
+			secrets:   Secrets{TalosSecrets: append([]byte("x: [\n"), realSecrets...)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Resolve([]byte(tt.tokenized), tt.secrets)
+			require.Error(t, err)
+			for path, v := range leaves {
+				assert.NotContains(t, err.Error(), v, "bundle value %s", path)
+			}
+			assert.NotContains(t, err.Error(), "plain-token-value")
+		})
+	}
+}
+
+func TestResolveSubstitutesBootstrapSecretsAsData(t *testing.T) {
+	resolved, err := Resolve([]byte(tokenizedWorker(t)), Secrets{TalosSecrets: testRealBundle(t), BootstrapSecrets: testBootstrapSecrets})
+	require.NoError(t, err)
+	out := string(resolved)
+	assert.Contains(t, out, "TOKEN=plain-token-value")
+	// A value with YAML syntax stays one string and does not change the structure.
+	assert.Contains(t, out, "PASSWORD=s3cr3t: with - yaml {chars}")
+	assert.NotContains(t, out, "${")
+}

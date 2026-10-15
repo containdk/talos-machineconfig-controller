@@ -378,7 +378,7 @@ Each `TalosCluster` has its own credentials, clients, lease and progress. One di
 - The cluster Secret holds a cluster's Talos PKI. That is a new place for Tier 0 keys, beside the handoff bundle. The decision record must cover custody, rotation and audit under the same controls as other Tier 0 secrets.
 - Secrets and resolved configuration exist in memory only. Logs carry digests and field paths, never values.
 - RBAC: read the Flux source, read Secrets in its namespace only, write its own kinds' status, create events and leases.
-- Documented Talos roles per operation: `os:reader` for read and health, `os:admin` for apply.
+- Documented Talos roles per operation: `os:reader` for health, `os:admin` for apply, reboot, and reading the `MachineConfig` resource, which Talos marks sensitive.
 
 ## 13. Milestones
 
@@ -503,6 +503,17 @@ Talos and Kubernetes upgrades (tuppr), provisioning and bootstrap (bob, Scoop), 
 1. Who closes the `conductor bootstrap` gap in the pipeline, section 3.0, and whether that is a containerised subset of bob or a Conductor feature.
 1. Whether bob's inline manifests patch becomes a cluster type patch or stays a composer step.
 1. Whether the composer runs as a Tekton task or as a Conductor engine. A task keeps Conductor free of Talos tooling.
+
+Raised while building the first draft:
+
+1. Talos applies bootstrap manifests (inline and extra manifests, CNI, CoreDNS, proxy) only when the object does not exist yet, so a change to them reaches the cluster neither live nor through a reboot. They are classified as needing a reboot today. They need either a fourth diff class or a move out of machine configuration into Flux.
+1. Talos 1.14 generation writes the installer image into `UnattendedInstallConfig`, not `machine.install`. Check which one tuppr reads for its upgrade target.
+1. Public certificates are tokenized too. Leaving them in clear would put the placeholder certificates into Git and onto nodes.
+1. A secrets bundle with an AES-CBC encryption secret cannot be resolved. Confirm the cna1 bundle uses secretbox.
+1. A rollout restarted by drift has the same digest as the approved one, so an approval still in spec allows another reboot. Decide whether an approval is consumed by its rollout.
+1. A failed apply or stage action fails the node only at the health or reboot timeout. Feeding action errors into `Decide` would shorten that.
+1. bob should build its ISO configurations through compose with the placeholder bundle, tokenize and resolve, so they equal what the controller applies by construction.
+1. Where the controller's `GitRepository` credentials come from, and which namespace holds it.
 
 ## 18. Working instructions
 

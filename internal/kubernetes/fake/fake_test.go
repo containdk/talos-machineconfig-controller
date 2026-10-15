@@ -1,0 +1,155 @@
+package fake
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/neticdk/go-stdlib/assert"
+	"github.com/neticdk/go-stdlib/require"
+
+	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
+)
+
+func TestClusterNodes(t *testing.T) {
+	ctx := context.Background()
+	c := NewCluster()
+	c.SetNode("a", kubernetes.NodeState{Ready: true})
+	c.SetNode("b", kubernetes.NodeState{Ready: false, Problems: []string{"MemoryPressure"}})
+
+	s, err := c.Node(ctx, "b")
+	require.NoError(t, err)
+	assert.Equal(t, s, kubernetes.NodeState{Exists: true, Problems: []string{"MemoryPressure"}})
+
+	s, err = c.Node(ctx, "missing")
+	require.NoError(t, err)
+	assert.False(t, s.Exists)
+
+	already, err := c.Cordon(ctx, "a")
+	require.NoError(t, err)
+	assert.False(t, already)
+	already, err = c.Cordon(ctx, "a")
+	require.NoError(t, err)
+	assert.True(t, already)
+
+	un, err := c.UnavailableNodes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, un, []string{"a", "b"})
+
+	require.NoError(t, c.Uncordon(ctx, "a"))
+	assert.False(t, c.NodeState("a").Unschedulable)
+
+	_, err = c.Cordon(ctx, "missing")
+	assert.Error(t, err)
+}
+
+func TestClusterDrain(t *testing.T) {
+	ctx := context.Background()
+	c := NewCluster()
+	c.SetPods("n", "p1", "p2")
+	c.SetBlocked("n", "ns/pdb: disruption budget")
+
+	tests := []struct {
+		name  string
+		setup func()
+		want  kubernetes.DrainResult
+	}{
+		{
+			name: "blocked holds the queue",
+			want: kubernetes.DrainResult{Remaining: 3, BlockedBy: []string{"ns/pdb: disruption budget"}},
+		},
+		{
+			name:  "unblocked advances one pod",
+			setup: func() { c.SetBlocked("n"); c.SetMigrating("n", "ns/vl: migrating") },
+			want:  kubernetes.DrainResult{Remaining: 2, Migrating: []string{"ns/vl: migrating"}},
+		},
+		{
+			name:  "migration ends",
+			setup: func() { c.SetMigrating("n") },
+			want:  kubernetes.DrainResult{Remaining: 0, Done: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.setup != nil {
+				tt.setup()
+			}
+			got, err := c.DrainStep(ctx, "n")
+			require.NoError(t, err)
+			assert.Equal(t, got, tt.want)
+		})
+	}
+	assert.Equal(t, c.CallCount(MethodDrainStep), 3)
+}
+
+func TestClusterErrorsAndChecks(t *testing.T) {
+	ctx := context.Background()
+	c := NewCluster()
+	boom := errors.New("boom")
+	c.SetError(MethodDrainStep, boom)
+	_, err := c.DrainStep(ctx, "n")
+	assert.ErrorIs(t, err, boom)
+	c.SetError(MethodDrainStep, nil)
+	_, err = c.DrainStep(ctx, "n")
+	assert.NoError(t, err)
+
+	checks := []v1alpha1.HealthCheck{{Kind: "Deployment", Name: "web", Expr: "true"}}
+	got, err := c.RunChecks(ctx, checks)
+	require.NoError(t, err)
+	assert.Equal(t, got, []kubernetes.CheckResult{{Check: "Deployment/web", Passed: true}})
+
+	c.SetCheckResult(false, "not ready")
+	got, err = c.RunChecks(ctx, checks)
+	require.NoError(t, err)
+	assert.Equal(t, got, []kubernetes.CheckResult{{Check: "Deployment/web", Message: "not ready"}})
+
+	assert.Equal(t, c.Calls(), []Call{
+		{Method: MethodDrainStep, Node: "n"},
+		{Method: MethodDrainStep, Node: "n"},
+		{Method: MethodRunChecks},
+		{Method: MethodRunChecks},
+	})
+}
+
+func TestFactory(t *testing.T) {
+	ctx := context.Background()
+	def, other := NewCluster(), NewCluster()
+	f := NewFactory(def)
+	f.Set([]byte("kc"), other)
+
+	got, err := f.New(ctx, nil)
+	require.NoError(t, err)
+	assert.True(t, got == kubernetes.Cluster(def))
+
+	got, err = f.New(ctx, []byte("kc"))
+	require.NoError(t, err)
+	assert.True(t, got == kubernetes.Cluster(other))
+
+	f.SetError(errors.New("bad kubeconfig"))
+	_, err = f.New(ctx, nil)
+	assert.Error(t, err)
+
+	_, err = NewFactory(nil).New(ctx, []byte("x"))
+	assert.Error(t, err)
+
+	assert.Equal(t, f.Requests(), [][]byte{nil, []byte("kc"), nil})
+}
+
+func TestClusterConcurrent(t *testing.T) {
+	ctx := context.Background()
+	c := NewCluster()
+	c.SetNode("n", kubernetes.NodeState{Ready: true})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, _ = c.Cordon(ctx, "n")
+			_, _ = c.DrainStep(ctx, "n")
+			_, _ = c.Node(ctx, "n")
+			_ = c.Uncordon(ctx, "n")
+		})
+	}
+	wg.Wait()
+	assert.Len(t, c.Calls(), 32)
+}

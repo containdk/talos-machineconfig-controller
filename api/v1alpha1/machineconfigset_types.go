@@ -323,7 +323,3 @@ type MachineConfigSetList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []MachineConfigSet `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&MachineConfigSet{}, &MachineConfigSetList{})
-}
