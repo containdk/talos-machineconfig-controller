@@ -38,6 +38,9 @@ type CheckResult struct {
 // Cluster is one target cluster's Kubernetes API.
 type Cluster interface {
 	Node(ctx context.Context, name string) (NodeState, error)
+	// UnavailableNodes lists every node of the cluster that is not Ready or is
+	// unschedulable, including nodes outside any MachineConfigSet.
+	UnavailableNodes(ctx context.Context) ([]string, error)
 	// Cordon marks the node unschedulable and reports whether it already was.
 	Cordon(ctx context.Context, name string) (alreadyCordoned bool, err error)
 	Uncordon(ctx context.Context, name string) error

@@ -40,9 +40,6 @@ type Observation struct {
 	NeedsReboot bool
 	// RebootPaths are the Reboot-class paths, at most 10.
 	RebootPaths []string
-	// StagedMatches is true when the staged configuration equals the desired one.
-	// Talos activates it at the next boot.
-	StagedMatches bool
 
 	// BootID is the node's current boot ID, empty when unreachable.
 	BootID string
@@ -124,8 +121,11 @@ const (
 	// ActionDrainStep runs one incremental drain step.
 	ActionDrainStep ActionType = "DrainStep"
 	// ActionApplyStaged stages the node's desired configuration for the next boot.
+	// Decide always emits it immediately followed by ActionReboot, so the reboot
+	// runs only if staging succeeded. Talos offers no cheap read of staged config.
 	ActionApplyStaged ActionType = "ApplyStaged"
-	// ActionReboot reboots the node. Decide records the BootID before emitting it.
+	// ActionReboot reboots the node. Decide records the BootID before emitting it,
+	// and never emits it twice for one node in one rollout.
 	ActionReboot ActionType = "Reboot"
 	// ActionUncordon uncordons the node.
 	ActionUncordon ActionType = "Uncordon"
