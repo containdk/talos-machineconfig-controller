@@ -277,6 +277,24 @@ type NodeAction struct {
 	Rejected bool `json:"rejected,omitempty"`
 }
 
+// TryStatus records the try in flight on a node. The commit must happen before
+// the node's own revert timer fires, and only while the node still runs the
+// boot the try was issued on: a commit after a revert would persist the
+// reverted configuration without any check.
+type TryStatus struct {
+	// StartedAt is when the try was issued. Empty for a try the controller
+	// adopted rather than issued, whose timer it does not know.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// BootID the node reported when the try was issued or adopted.
+	BootID string `json:"bootID"`
+
+	// CommitDeadline is the last moment a commit may be sent. Empty when unknown.
+	// +optional
+	CommitDeadline *metav1.Time `json:"commitDeadline,omitempty"`
+}
+
 // NodeStatus is the state of one node. It never holds configuration content.
 type NodeStatus struct {
 	Name string `json:"name"`
@@ -337,6 +355,14 @@ type NodeStatus struct {
 	// controller issues at most two without an operator's resume.
 	// +optional
 	RebootCount int32 `json:"rebootCount,omitempty"`
+
+	// Try is the try in flight, from the try apply until the commit lands.
+	// +optional
+	Try *TryStatus `json:"try,omitempty"`
+
+	// TalosVersion the node reported, when known.
+	// +optional
+	TalosVersion string `json:"talosVersion,omitempty"`
 
 	// PhaseStartTime is when the node entered its current phase. Timeouts and
 	// stabilisation periods count from it.

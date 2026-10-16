@@ -458,6 +458,31 @@ spec:
                       type: boolean
                     role:
                       type: string
+                    talosVersion:
+                      description: TalosVersion the node reported, when known.
+                      type: string
+                    try:
+                      description: Try is the try in flight, from the try apply until
+                        the commit lands.
+                      properties:
+                        bootID:
+                          description: BootID the node reported when the try was issued
+                            or adopted.
+                          type: string
+                        commitDeadline:
+                          description: CommitDeadline is the last moment a commit
+                            may be sent. Empty when unknown.
+                          format: date-time
+                          type: string
+                        startedAt:
+                          description: |-
+                            StartedAt is when the try was issued. Empty for a try the controller
+                            adopted rather than issued, whose timer it does not know.
+                          format: date-time
+                          type: string
+                      required:
+                      - bootID
+                      type: object
                   required:
                   - name
                   - phase

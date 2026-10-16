@@ -58,6 +58,12 @@ type Client interface {
 	ApplyTry(ctx context.Context, node string, cfg []byte, timeout time.Duration) (ApplyResult, error)
 	// Reboot requests a normal reboot.
 	Reboot(ctx context.Context, node string) error
+	// EtcdForfeitLeadership asks the member on a control-plane node to hand
+	// etcd leadership to another member. A member that does not lead returns
+	// without error.
+	EtcdForfeitLeadership(ctx context.Context, node string) error
+	// Version returns the Talos version the node runs, such as v1.14.1.
+	Version(ctx context.Context, node string) (string, error)
 	// BootID identifies the current boot; it changes across a reboot.
 	BootID(ctx context.Context, node string) (string, error)
 	// Health returns the Talos view of a node.

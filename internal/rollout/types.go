@@ -18,6 +18,10 @@ type DesiredNode struct {
 	Role    string // "controlplane" or "worker"
 	// Digest of the resolved configuration, from machineconfig.Digest.
 	Digest string
+	// TalosVersion the configuration was composed for, from its installer
+	// image, or empty when the configuration names none. A node on another
+	// version is held until an upgrade brings it to this one.
+	TalosVersion string
 }
 
 // Desired is the desired state from the source, or from the pinned snapshot
@@ -56,6 +60,8 @@ type Observation struct {
 
 	// BootID is the node's current boot ID, empty when unreachable.
 	BootID string
+	// TalosVersion the node runs, such as v1.14.1, empty when unknown.
+	TalosVersion string
 	// TalosHealthy is true when the stage is running and all services are healthy.
 	TalosHealthy bool
 
@@ -101,6 +107,10 @@ type ClusterObservation struct {
 	// HoldsLease is true when this set holds the cluster's disruption lease.
 	// Disruptive steps (Draining onwards) require it.
 	HoldsLease bool
+	// Holds lists reasons no change may start or progress on this cluster
+	// right now, such as a tuppr upgrade in progress. Each is one sentence.
+	// A node already mid-try or mid-reboot finishes; nothing new is issued.
+	Holds []string
 }
 
 // Input to Decide.
@@ -172,6 +182,18 @@ type Action struct {
 	Node string // empty for set-wide actions
 	// TryTimeout is set on ActionApplyTry: when the node reverts on its own.
 	TryTimeout time.Duration
+	// Deadline is set on ActionCommit: the controller must not send the commit
+	// after it, so the call carries it as its context deadline. Zero means none.
+	Deadline time.Time
+	// ExpectBootID is set on ActionCommit: immediately before the call the
+	// controller re-reads the node's boot ID and active configuration, and
+	// sends nothing unless the boot ID matches and the active configuration is
+	// the desired one. A node that rebooted or reverted has dropped the try.
+	ExpectBootID string
+	// ForfeitEtcd is set on ActionReboot for an etcd member in a cluster with
+	// more than one: the controller asks the member to forfeit leadership
+	// first, so the reboot does not take the leader down mid-term.
+	ForfeitEtcd bool
 }
 
 // Event is a Kubernetes event to record.
