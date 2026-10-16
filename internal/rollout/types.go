@@ -41,10 +41,18 @@ type Observation struct {
 
 	// InSync is true when the active configuration equals the desired one.
 	InSync bool
+	// PersistedInSync is true when the persisted configuration, the one the node
+	// boots with, equals the desired one. During a try the active one matches
+	// and this does not; after a staged apply it is the other way round.
+	PersistedInSync bool
 	// NeedsReboot is true when the difference contains Reboot-class paths.
 	NeedsReboot bool
 	// RebootPaths are the Reboot-class paths, at most 10.
 	RebootPaths []string
+	// Changes are the differing paths between desired and active, with their
+	// class, for status. Never values. ChangeCount is the untruncated number.
+	Changes     []v1alpha1.ConfigChange
+	ChangeCount int
 
 	// BootID is the node's current boot ID, empty when unreachable.
 	BootID string
@@ -66,8 +74,14 @@ type Observation struct {
 	DrainAttachedVolumes []string
 
 	// EtcdMember is true for control-plane nodes; EtcdHealthy only means anything then.
+	// EtcdHealthy is false when the member reports errors or has an alarm raised.
 	EtcdMember  bool
 	EtcdHealthy bool
+	// EtcdLearner is true while the member is still joining. A learner does not vote.
+	EtcdLearner bool
+	// APIServerReady is true when the kube-apiserver pod on a control plane is
+	// running and ready. Node Ready only means the kubelet runs.
+	APIServerReady bool
 }
 
 // ClusterObservation is what the controller saw of the cluster as a whole.
@@ -94,6 +108,8 @@ type Input struct {
 	Now    time.Time
 	Policy v1alpha1.RolloutPolicy
 	Budget int
+	// Mode is spec.mode. In DiffOnly, Decide reports and emits no action.
+	Mode v1alpha1.ConfigMode
 
 	// ApprovedDigest is the approval in effect: spec.rollout.approvedReboot.digest,
 	// or the break-glass annotation. Empty means none.
@@ -123,19 +139,28 @@ const (
 	ActionAcquireLease ActionType = "AcquireLease"
 	// ActionReleaseLease releases it.
 	ActionReleaseLease ActionType = "ReleaseLease"
-	// ActionApplyNoReboot applies the node's desired configuration live.
-	ActionApplyNoReboot ActionType = "ApplyNoReboot"
+	// ActionDryRun asks the node to validate the desired configuration against
+	// its own state without applying it. Nothing changes on the node.
+	ActionDryRun ActionType = "DryRun"
+	// ActionApplyTry applies the desired configuration in Talos's TRY mode: it
+	// becomes active but not persisted, and the node reverts it on its own after
+	// TryTimeout unless ActionCommit follows. The controller never issues a second
+	// try while the first may be active, since Talos would take the tried
+	// configuration as the revert target.
+	ActionApplyTry ActionType = "ApplyTry"
+	// ActionCommit persists the tried configuration with a NO_REBOOT apply of the
+	// same bytes, which also cancels the try timer.
+	ActionCommit ActionType = "Commit"
 	// ActionCordon cordons the node. The result is reported in the next status via
 	// CordonedByController, which Decide already set optimistically.
 	ActionCordon ActionType = "Cordon"
 	// ActionDrainStep runs one incremental drain step.
 	ActionDrainStep ActionType = "DrainStep"
-	// ActionApplyStaged stages the node's desired configuration for the next boot.
-	// Decide always emits it immediately followed by ActionReboot, so the reboot
-	// runs only if staging succeeded. Talos offers no cheap read of staged config.
+	// ActionApplyStaged persists the desired configuration for the next boot
+	// without activating it. Decide verifies it through PersistedInSync before
+	// it emits ActionReboot.
 	ActionApplyStaged ActionType = "ApplyStaged"
-	// ActionReboot reboots the node. Decide records the BootID before emitting it,
-	// and never emits it twice for one node in one rollout.
+	// ActionReboot reboots the node. Decide records the BootID before emitting it.
 	ActionReboot ActionType = "Reboot"
 	// ActionUncordon uncordons the node.
 	ActionUncordon ActionType = "Uncordon"
@@ -145,6 +170,8 @@ const (
 type Action struct {
 	Type ActionType
 	Node string // empty for set-wide actions
+	// TryTimeout is set on ActionApplyTry: when the node reverts on its own.
+	TryTimeout time.Duration
 }
 
 // Event is a Kubernetes event to record.

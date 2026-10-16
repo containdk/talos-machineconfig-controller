@@ -5,6 +5,7 @@ package talos
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ApplyMode is the subset of Talos apply modes the controller uses.
@@ -45,8 +46,16 @@ type EtcdMember struct {
 type Client interface {
 	// MachineConfig returns the active machine configuration of a node, as Talos encodes it.
 	MachineConfig(ctx context.Context, node string) ([]byte, error)
+	// PersistedConfig returns the configuration the node boots with: the
+	// MachineConfig resource with ID "persistent". A try changes only the active
+	// one; a staged apply changes only this one. ErrNotPersisted means the node
+	// has none, which only happens in maintenance mode.
+	PersistedConfig(ctx context.Context, node string) ([]byte, error)
 	// Apply applies a resolved configuration. dryRun returns Talos's summary without applying.
 	Apply(ctx context.Context, node string, cfg []byte, mode ApplyMode, dryRun bool) (ApplyResult, error)
+	// ApplyTry activates cfg without persisting it. The node reverts to its
+	// persisted configuration after timeout unless a NO_REBOOT apply follows.
+	ApplyTry(ctx context.Context, node string, cfg []byte, timeout time.Duration) (ApplyResult, error)
 	// Reboot requests a normal reboot.
 	Reboot(ctx context.Context, node string) error
 	// BootID identifies the current boot; it changes across a reboot.
@@ -55,7 +64,8 @@ type Client interface {
 	Health(ctx context.Context, node string) (NodeHealth, error)
 	// EtcdMembers lists members as seen from a control-plane node.
 	EtcdMembers(ctx context.Context, node string) ([]EtcdMember, error)
-	// EtcdHealthy reports whether the etcd member on a control-plane node is healthy.
+	// EtcdHealthy reports whether the etcd member on a control-plane node is
+	// healthy: its status reports no errors and no alarm is raised for it.
 	EtcdHealthy(ctx context.Context, node string) (bool, error)
 	Close() error
 }
@@ -67,6 +77,13 @@ type Factory interface {
 	New(ctx context.Context, talosconfig []byte, contextName string) (Client, error)
 }
 
-// ErrUnreachable wraps connection failures, so callers can tell an
-// unreachable node from a node that rejected a request.
-var ErrUnreachable = errors.New("talos api unreachable")
+var (
+	// ErrUnreachable wraps connection failures, so callers can tell an
+	// unreachable node from a node that rejected a request.
+	ErrUnreachable = errors.New("talos api unreachable")
+	// ErrNotPersisted means the node has no persisted configuration.
+	ErrNotPersisted = errors.New("no persisted machine configuration")
+	// ErrRejected wraps an InvalidArgument from an apply: the node refused the
+	// configuration. The message never carries configuration values.
+	ErrRejected = errors.New("configuration rejected by the node")
+)

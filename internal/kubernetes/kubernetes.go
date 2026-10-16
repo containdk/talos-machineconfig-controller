@@ -47,6 +47,10 @@ type Cluster interface {
 	// UnavailableNodes lists every node of the cluster that is not Ready or is
 	// unschedulable, including nodes outside any MachineConfigSet.
 	UnavailableNodes(ctx context.Context) ([]string, error)
+	// APIServerReady reports whether a kube-apiserver pod on the node is running
+	// and ready. Node Ready only means the kubelet runs. Talos labels its
+	// static pod k8s-app=kube-apiserver in kube-system.
+	APIServerReady(ctx context.Context, name string) (bool, error)
 	// Cordon marks the node unschedulable and reports whether it already was.
 	Cordon(ctx context.Context, name string) (alreadyCordoned bool, err error)
 	Uncordon(ctx context.Context, name string) error

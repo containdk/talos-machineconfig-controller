@@ -122,14 +122,38 @@ type RolloutPolicy struct {
 	// +optional
 	RebootTimeout metav1.Duration `json:"rebootTimeout,omitempty"`
 
+	// Cooldown is the pause after one node completes before the next one starts.
+	// +kubebuilder:default="1m"
+	// +optional
+	Cooldown metav1.Duration `json:"cooldown,omitempty"`
+
 	// +optional
 	HealthChecks HealthCheckPolicy `json:"healthChecks,omitempty"`
 }
+
+// ConfigMode says whether the controller applies anything.
+// +kubebuilder:validation:Enum=DiffOnly;Reconcile
+type ConfigMode string
+
+const (
+	// ModeDiffOnly observes and reports each node's changes in status and applies nothing.
+	// Run it until every node reports no changes: that proves the tree in Git
+	// reproduces what the nodes run.
+	ModeDiffOnly ConfigMode = "DiffOnly"
+	// ModeReconcile applies changes.
+	ModeReconcile ConfigMode = "Reconcile"
+)
 
 // MachineConfigSetSpec is the desired machine configuration of one cluster's nodes.
 type MachineConfigSetSpec struct {
 	ClusterRef LocalObjectReference `json:"clusterRef"`
 	SourceRef  SourceReference      `json:"sourceRef"`
+
+	// Mode defaults to DiffOnly, so a new set applies nothing until an operator
+	// has seen the changes it would make.
+	// +kubebuilder:default=DiffOnly
+	// +optional
+	Mode ConfigMode `json:"mode,omitempty"`
 
 	// Path in the artifact to the directory with one subdirectory per node,
 	// such as reconciliation/clusters/<cluster>/.generated/talos.
@@ -170,6 +194,8 @@ const (
 	NodePreflight        NodePhase = "Preflight"
 	NodeAwaitingApproval NodePhase = "AwaitingApproval"
 	NodeApplying         NodePhase = "Applying"
+	NodeCommitting       NodePhase = "Committing"
+	NodeOutOfSync        NodePhase = "OutOfSync"
 	NodeDraining         NodePhase = "Draining"
 	NodeStaging          NodePhase = "Staging"
 	NodeRebooting        NodePhase = "Rebooting"
@@ -214,11 +240,20 @@ type RolloutStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
+// ConfigChange is one path that differs between the desired configuration and
+// the node, with its class. It never holds a value.
+type ConfigChange struct {
+	// +kubebuilder:validation:MaxLength=256
+	Path string `json:"path"`
+	// Class is Live, Reboot or Ignored.
+	Class string `json:"class"`
+}
+
 // NodeAction records a Talos action the controller issued for a node. It is
 // persisted before the action runs, so after a crash the controller knows what
 // it may have done and recovers by observing the node rather than by guessing.
 type NodeAction struct {
-	// Type is ApplyNoReboot or Reboot. A reboot always follows a staged apply.
+	// Type is DryRun, ApplyTry, Commit, ApplyStaged or Reboot.
 	Type string `json:"type"`
 
 	// Attempt counts issues of this action within the node's current phase.
@@ -263,6 +298,22 @@ type NodeStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=10
 	RebootPaths []string `json:"rebootPaths,omitempty"`
+
+	// Changes lists the paths that differ between Git and the node, at most 32,
+	// so an operator can review a change before switching the set to Reconcile.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	Changes []ConfigChange `json:"changes,omitempty"`
+
+	// ChangeCount is the full number of differing paths, which Changes may truncate.
+	// +optional
+	ChangeCount int32 `json:"changeCount,omitempty"`
+
+	// PersistedInSync is true when the configuration the node would boot with
+	// equals the desired one. The active configuration can differ from it during
+	// a try or after a staged apply.
+	// +optional
+	PersistedInSync bool `json:"persistedInSync,omitempty"`
 
 	// CordonedByController records that this controller cordoned the node,
 	// so it only ever uncordons what it cordoned.
@@ -327,6 +378,7 @@ type MachineConfigSetStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=mcs
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.spec.clusterRef.name`
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.rollout.phase`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.status.rollout.currentNode`

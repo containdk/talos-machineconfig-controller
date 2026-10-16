@@ -20,6 +20,9 @@ spec:
     - jsonPath: .spec.clusterRef.name
       name: Cluster
       type: string
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -78,6 +81,15 @@ spec:
                 description: Interval between drift checks when the source does not
                   change.
                 type: string
+              mode:
+                default: DiffOnly
+                description: |-
+                  Mode defaults to DiffOnly, so a new set applies nothing until an operator
+                  has seen the changes it would make.
+                enum:
+                - DiffOnly
+                - Reconcile
+                type: string
               path:
                 description: |-
                   Path in the artifact to the directory with one subdirectory per node,
@@ -99,6 +111,11 @@ spec:
                     required:
                     - digest
                     type: object
+                  cooldown:
+                    default: 1m
+                    description: Cooldown is the pause after one node completes before
+                      the next one starts.
+                    type: string
                   drain:
                     description: DrainPolicy controls node draining before a reboot.
                     properties:
@@ -329,6 +346,32 @@ spec:
                       description: BootID observed before a reboot was requested,
                         to recognise the node came back.
                       type: string
+                    changeCount:
+                      description: ChangeCount is the full number of differing paths,
+                        which Changes may truncate.
+                      format: int32
+                      type: integer
+                    changes:
+                      description: |-
+                        Changes lists the paths that differ between Git and the node, at most 32,
+                        so an operator can review a change before switching the set to Reconcile.
+                      items:
+                        description: |-
+                          ConfigChange is one path that differs between the desired configuration and
+                          the node, with its class. It never holds a value.
+                        properties:
+                          class:
+                            description: Class is Live, Reboot or Ignored.
+                            type: string
+                          path:
+                            maxLength: 256
+                            type: string
+                        required:
+                        - class
+                        - path
+                        type: object
+                      maxItems: 32
+                      type: array
                     cordonedByController:
                       description: |-
                         CordonedByController records that this controller cordoned the node,
@@ -364,8 +407,8 @@ spec:
                           format: date-time
                           type: string
                         type:
-                          description: Type is ApplyNoReboot or Reboot. A reboot always
-                            follows a staged apply.
+                          description: Type is DryRun, ApplyTry, Commit, ApplyStaged
+                            or Reboot.
                           type: string
                       required:
                       - attempt
@@ -376,6 +419,12 @@ spec:
                       type: string
                     name:
                       type: string
+                    persistedInSync:
+                      description: |-
+                        PersistedInSync is true when the configuration the node would boot with
+                        equals the desired one. The active configuration can differ from it during
+                        a try or after a staged apply.
+                      type: boolean
                     phase:
                       description: NodePhase is the phase of one node within a rollout.
                       type: string
