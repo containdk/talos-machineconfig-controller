@@ -147,3 +147,12 @@ How the configuration reaches the node for that reboot is open: the controller m
 This section gets its steps once the implementation settles that.
 
 Changes to that node that need no reboot are applied as usual.
+
+## 8. Health check permissions
+
+Health checks against the Management Cluster run with the controller's own service account.
+`config/rbac/health_check_role.yaml` grants it `get` and `list` on DaemonSets, Deployments and StatefulSets, which covers the samples.
+A check on any other kind fails with Forbidden until a ClusterRole or Role granting `get` and `list` on that kind is bound to the `talos-machineconfig-controller` service account in `talos-system`.
+A failing check holds every rollout in preflight, so add the binding in the same change as the check.
+
+Checks against a Hypervisor Cluster run with the kubeconfig in its `TalosCluster`, so that credential's permissions apply instead.
