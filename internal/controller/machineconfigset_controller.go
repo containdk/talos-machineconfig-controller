@@ -344,8 +344,15 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 				r.mu.Lock()
 				r.actionErrors[nodeKey{setKey, a.Node}] = msg
 				r.mu.Unlock()
+				if tracked(a.Type) {
+					r.recordAction(ctx, set, a.Node, false, msg)
+				}
 			}
 			return ctrl.Result{RequeueAfter: actionRetryInterval}, nil
+		}
+		// ApplyStaged is acknowledged together with the Reboot that follows it.
+		if tracked(a.Type) {
+			r.recordAction(ctx, set, a.Node, true, "")
 		}
 	}
 
@@ -546,6 +553,36 @@ func (r *MachineConfigSetReconciler) forgetSet(key types.NamespacedName) {
 		if k.set == key {
 			delete(r.actionErrors, k)
 		}
+	}
+}
+
+// tracked reports whether an action is recorded in the node's LastAction.
+func tracked(t rollout.ActionType) bool {
+	return t == rollout.ActionApplyNoReboot || t == rollout.ActionReboot
+}
+
+// recordAction persists the outcome of the node's LastAction. It is best
+// effort: if the patch fails, Decide still recovers from observation, and only
+// the faster path for an acknowledged reboot is lost.
+func (r *MachineConfigSetReconciler) recordAction(ctx context.Context, set *v1alpha1.MachineConfigSet, node string, ack bool, msg string) {
+	base := set.DeepCopy()
+	changed := false
+	for i := range set.Status.Nodes {
+		n := &set.Status.Nodes[i]
+		if n.Name != node || n.LastAction == nil {
+			continue
+		}
+		la := *n.LastAction
+		la.Acknowledged = ack
+		la.Error = truncate(msg, 256)
+		n.LastAction = &la
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if err := r.patchStatus(ctx, base, set); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "recording the action outcome", "node", node)
 	}
 }
 

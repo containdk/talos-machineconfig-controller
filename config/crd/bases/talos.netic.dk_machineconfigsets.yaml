@@ -341,6 +341,37 @@ spec:
                         passing continuously.
                       format: date-time
                       type: string
+                    lastAction:
+                      description: LastAction is the last Talos action issued for
+                        this node in its current phase.
+                      properties:
+                        acknowledged:
+                          description: |-
+                            Acknowledged is set once Talos accepted the request. An acknowledged
+                            reboot is never issued again; the node's boot ID decides what happened.
+                          type: boolean
+                        attempt:
+                          description: Attempt counts issues of this action within
+                            the node's current phase.
+                          format: int32
+                          type: integer
+                        error:
+                          description: Error of the last attempt, without configuration
+                            content.
+                          maxLength: 256
+                          type: string
+                        issuedAt:
+                          format: date-time
+                          type: string
+                        type:
+                          description: Type is ApplyNoReboot or Reboot. A reboot always
+                            follows a staged apply.
+                          type: string
+                      required:
+                      - attempt
+                      - issuedAt
+                      - type
+                      type: object
                     message:
                       type: string
                     name:

@@ -21,6 +21,14 @@ const (
 	requeueFast = 5 * time.Second
 	requeueSlow = 10 * time.Second
 
+	// A live apply is idempotent and is retried while the node is not in sync.
+	maxApplyAttempts = 3
+	applyRetryDelay  = 15 * time.Second
+	// A reboot is issued at most twice, and the second time only when the
+	// first provably never reached the node, see mayReissueReboot.
+	maxRebootAttempts = 2
+	rebootRetryDelay  = 2 * time.Minute
+
 	// maxSteps bounds the transitions one node takes in a single decision.
 	// The longest chain without an action is Pending, Preflight, Verifying,
 	// Completed, so this only guards against a bug looping forever.
@@ -37,6 +45,7 @@ const (
 	ReasonNodeRemoved      = "NodeRemoved"
 	ReasonNodeDraining     = "NodeDraining"
 	ReasonNodeRebooting    = "NodeRebooting"
+	ReasonRebootReissued   = "RebootReissued"
 	ReasonApprovalRequired = "ApprovalRequired"
 )
 
@@ -460,6 +469,7 @@ func (d *decider) setPhase(n *v1alpha1.NodeStatus, p v1alpha1.NodePhase) bool {
 	n.Phase = p
 	n.PhaseStartTime = d.nowPtr()
 	n.HealthySince = nil
+	n.LastAction = nil
 	return true
 }
 

@@ -162,5 +162,39 @@ A pod without a controller is reported as blocking the drain.
 A drain can stall on a PodDisruptionBudget, a migration or an unmanaged pod.
 The rollout then pauses with the blocking pods named, and an operator decides.
 
+A drain is also not done while a VolumeAttachment for the node remains, other than volumes of pods that stay.
+Pods leaving does not mean their storage has: the CSI attacher detaches afterwards.
+
+## 11. Disruptive steps require etcd quorum
+
+**Context.**
+Draining a worker moves load onto the rest of the cluster, and rebooting a control plane takes an etcd member away.
+
+**Decision.**
+Every disruptive step waits until etcd has quorum, whichever node it targets.
+Rebooting an etcd member also requires quorum without it, counting the member only if it is healthy itself.
+
+**Consequences.**
+A cluster that has lost quorum gets no reboot from the controller until it recovers.
+An unhealthy member can be rebooted when the healthy members keep quorum, which is often how it recovers.
+
+## 12. Action intent is persisted, and recovery comes from observation
+
+**Context.**
+The controller persists status before it runs the actions of a decision.
+A crash between the two leaves a phase whose action never ran.
+
+**Decision.**
+Each node records its last Talos action in `status.nodes[].lastAction`: the type, the attempt, when it was issued, whether Talos acknowledged it, and any error.
+The node's own state decides what happened.
+A live apply is idempotent, so it is issued again while the node is not in sync, at most three times, 15 seconds apart.
+A stage and reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
+An acknowledged reboot is never issued again.
+
+**Consequences.**
+An interrupted live apply recovers within seconds instead of failing at the health timeout.
+A double reboot would need every one of those signals to be wrong at once.
+A reboot Talos accepted but did not perform still fails at the reboot timeout, for an operator to look at.
+
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

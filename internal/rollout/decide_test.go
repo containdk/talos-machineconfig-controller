@@ -752,8 +752,10 @@ func TestDecide(t *testing.T) {
 			in:   disruptiveInput,
 			steps: append(startDisruptive(),
 				step{
+					// Talos accepted the reboot, so it is never issued again.
 					name: "same boot ID at timeout", after: 20 * time.Minute,
-					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": failed}, events: evs(ReasonNodeFailed)},
+					change: acknowledge("w1"),
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": failed}, events: evs(ReasonNodeFailed)},
 					check: func(t *testing.T, d Decision) {
 						assert.Contains(t, node(t, d, "w1").Message, "boot ID unchanged")
 					},

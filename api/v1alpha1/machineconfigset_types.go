@@ -214,6 +214,29 @@ type RolloutStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
+// NodeAction records a Talos action the controller issued for a node. It is
+// persisted before the action runs, so after a crash the controller knows what
+// it may have done and recovers by observing the node rather than by guessing.
+type NodeAction struct {
+	// Type is ApplyNoReboot or Reboot. A reboot always follows a staged apply.
+	Type string `json:"type"`
+
+	// Attempt counts issues of this action within the node's current phase.
+	Attempt int32 `json:"attempt"`
+
+	IssuedAt metav1.Time `json:"issuedAt"`
+
+	// Acknowledged is set once Talos accepted the request. An acknowledged
+	// reboot is never issued again; the node's boot ID decides what happened.
+	// +optional
+	Acknowledged bool `json:"acknowledged,omitempty"`
+
+	// Error of the last attempt, without configuration content.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Error string `json:"error,omitempty"`
+}
+
 // NodeStatus is the state of one node. It never holds configuration content.
 type NodeStatus struct {
 	Name string `json:"name"`
@@ -249,6 +272,10 @@ type NodeStatus struct {
 	// BootID observed before a reboot was requested, to recognise the node came back.
 	// +optional
 	BootID string `json:"bootID,omitempty"`
+
+	// LastAction is the last Talos action issued for this node in its current phase.
+	// +optional
+	LastAction *NodeAction `json:"lastAction,omitempty"`
 
 	// PhaseStartTime is when the node entered its current phase. Timeouts and
 	// stabilisation periods count from it.

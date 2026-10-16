@@ -112,14 +112,28 @@ func (d *decider) waitPreflight(n *v1alpha1.NodeStatus, msg string) bool {
 func (d *decider) toApplying(n *v1alpha1.NodeStatus) bool {
 	d.setPhase(n, v1alpha1.NodeApplying)
 	d.setMessage(n, "applying the configuration without a reboot")
-	d.action(ActionApplyNoReboot, n.Name)
+	d.issue(n, ActionApplyNoReboot)
 	d.requeue = requeueFast
 	return false
 }
 
-// applying waits for a live apply to take effect. The apply is emitted only on
-// entry: if it failed, the node fails at the health timeout and a resume
-// applies again from Pending.
+// issue records the action as the node's LastAction before emitting it, so the
+// intent is persisted with the status even if the process dies before it runs.
+func (d *decider) issue(n *v1alpha1.NodeStatus, t ActionType) {
+	attempt := int32(1)
+	if n.LastAction != nil && n.LastAction.Type == string(t) {
+		attempt = n.LastAction.Attempt + 1
+	}
+	n.LastAction = &v1alpha1.NodeAction{Type: string(t), Attempt: attempt, IssuedAt: *d.nowPtr()}
+	if t == ActionReboot {
+		d.action(ActionApplyStaged, n.Name)
+	}
+	d.action(t, n.Name)
+}
+
+// applying waits for a live apply to take effect. A live apply is idempotent,
+// so when the node is not in sync it is issued again: the earlier attempt
+// failed, or the process stopped between persisting the intent and running it.
 func (d *decider) applying(n *v1alpha1.NodeStatus) bool {
 	obs, ok := d.reachable(n)
 	if ok && obs.InSync {
@@ -129,6 +143,27 @@ func (d *decider) applying(n *v1alpha1.NodeStatus) bool {
 	}
 	if d.since(n.PhaseStartTime) >= d.t.healthTimeout {
 		return d.fail(n, fmt.Sprintf("configuration not active %s after the live apply", d.t.healthTimeout))
+	}
+	last := n.LastAction
+	if last == nil || last.Type != string(ActionApplyNoReboot) {
+		// Status from before LastAction existed, or a lost record: issue afresh.
+		d.issue(n, ActionApplyNoReboot)
+		d.setMessage(n, "applying the configuration without a reboot")
+		d.requeue = requeueFast
+		return false
+	}
+	if ok && d.since(&last.IssuedAt) >= applyRetryDelay {
+		if last.Attempt >= maxApplyAttempts {
+			msg := fmt.Sprintf("configuration not active after %d live apply attempts", last.Attempt)
+			if last.Error != "" {
+				msg += ": " + last.Error
+			}
+			return d.fail(n, msg)
+		}
+		d.issue(n, ActionApplyNoReboot)
+		d.setMessage(n, fmt.Sprintf("applying again, attempt %d of %d", last.Attempt+1, maxApplyAttempts))
+		d.requeue = requeueFast
+		return false
 	}
 	d.setMessage(n, "waiting for the applied configuration to become active")
 	d.requeue = requeueFast
@@ -222,12 +257,11 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	}
 
 	// Staging: record the boot ID, then stage and reboot in one decision. The
-	// status is persisted before the actions run, so a restart finds Rebooting
-	// and never issues the reboot again.
+	// status, including the intent in LastAction, is persisted before the
+	// actions run; rebooting decides from observation whether they happened.
 	n.BootID = obs.BootID
 	d.setPhase(n, v1alpha1.NodeRebooting)
-	d.action(ActionApplyStaged, n.Name)
-	d.action(ActionReboot, n.Name)
+	d.issue(n, ActionReboot)
 	d.event(false, ReasonNodeRebooting, fmt.Sprintf("staged the configuration on node %s and rebooted it", n.Name))
 	d.setMessage(n, "rebooting")
 	d.requeue = requeueFast
@@ -244,6 +278,14 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 		d.setMessage(n, "back after the reboot")
 		return true
 	}
+	if d.mayReissueReboot(n, obs, ok) {
+		d.issue(n, ActionReboot)
+		d.event(true, ReasonRebootReissued, fmt.Sprintf(
+			"node %s still runs its pre-reboot boot and Talos never accepted the reboot; staging and rebooting again", n.Name))
+		d.setMessage(n, fmt.Sprintf("rebooting again, attempt %d of %d", n.LastAction.Attempt, maxRebootAttempts))
+		d.requeue = requeueFast
+		return false
+	}
 	if d.since(n.PhaseStartTime) >= d.t.rebootTimeout {
 		if ok && obs.BootID == n.BootID {
 			return d.fail(n, fmt.Sprintf("node did not reboot within %s: boot ID unchanged, so the staged apply or the reboot failed",
@@ -254,6 +296,22 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 	d.setMessage(n, "waiting for the node to come back after the reboot")
 	d.requeue = requeueFast
 	return false
+}
+
+// mayReissueReboot allows a second stage-and-reboot only when every signal says
+// the first one never reached the node: Talos did not acknowledge it, the node
+// still runs the boot recorded before it, it is running and healthy rather than
+// shutting down, and long enough has passed for a reboot in flight to have shown.
+// A reboot Talos acknowledged is never issued again.
+func (d *decider) mayReissueReboot(n *v1alpha1.NodeStatus, obs Observation, reachable bool) bool {
+	last := n.LastAction
+	if last == nil || last.Type != string(ActionReboot) || last.Acknowledged || last.Attempt >= maxRebootAttempts {
+		return false
+	}
+	if !reachable || !obs.TalosHealthy || obs.BootID == "" || obs.BootID != n.BootID {
+		return false
+	}
+	return d.since(&last.IssuedAt) >= rebootRetryDelay
 }
 
 // recovering waits for the rebooted node to run the staged configuration.
