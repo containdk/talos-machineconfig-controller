@@ -240,7 +240,15 @@ func run(t *testing.T, in Input, steps []step) []Decision {
 
 func (w want) verify(t *testing.T, label string, d Decision) {
 	t.Helper()
-	assert.Equal(t, d.Actions, w.actions, label+": actions")
+	// The deadline, boot ID and forfeit fields are asserted by their own
+	// tests; a scenario that does not expect them compares the rest.
+	got := slices.Clone(d.Actions)
+	for i := range got {
+		if i < len(w.actions) && w.actions[i].Deadline.IsZero() && w.actions[i].ExpectBootID == "" && !w.actions[i].ForfeitEtcd {
+			got[i].Deadline, got[i].ExpectBootID, got[i].ForfeitEtcd = time.Time{}, "", false
+		}
+	}
+	assert.Equal(t, got, w.actions, label+": actions")
 	var reasons []string
 	for _, e := range d.Events {
 		reasons = append(reasons, e.Reason)

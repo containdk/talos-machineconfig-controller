@@ -184,6 +184,9 @@ func (d *decider) syncNodes() {
 			case n.Address == "":
 				n.Address = dn.Address
 			}
+			if obs.TalosVersion != "" {
+				n.TalosVersion = obs.TalosVersion
+			}
 		}
 		nodes = append(nodes, n)
 	}
@@ -463,6 +466,7 @@ func (d *decider) resume() {
 		d.setMessage(n, "")
 		n.BootID = ""
 		n.RebootCount = 0
+		n.Try = nil
 		resumed = append(resumed, n.Name)
 	}
 	if len(resumed) == 0 && r.Phase != v1alpha1.RolloutPaused {
@@ -580,6 +584,7 @@ func (d *decider) markInSync(n *v1alpha1.NodeStatus) {
 	n.PersistedInSync = true
 	n.BootID = ""
 	n.RebootCount = 0
+	n.Try = nil
 	n.HealthySince = nil
 	n.Message = ""
 }

@@ -98,9 +98,21 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	if obs.InSync {
 		// Active but not persisted: a try this controller lost track of, or
 		// one someone else issued. It is verified like any other try and
-		// committed only after the stabilisation period.
+		// committed only after the stabilisation period. Its timer is
+		// unknown, so the commit carries no deadline, only the boot ID check.
+		if n.Try == nil || n.Try.BootID != obs.BootID {
+			n.Try = &v1alpha1.TryStatus{BootID: obs.BootID}
+		}
 		d.toVerifying(n)
 		return true
+	}
+	// Nothing new starts while the cluster is held or the node runs another
+	// Talos version than its configuration was composed for.
+	if msg := d.held(); msg != "" {
+		return d.waitPreflight(n, msg)
+	}
+	if msg := d.versionHold(n, obs); msg != "" {
+		return d.waitPreflight(n, msg)
 	}
 	if done := d.dryRun(n); !done {
 		return false
@@ -185,13 +197,59 @@ func (d *decider) issue(n *v1alpha1.NodeStatus, t ActionType) {
 	}
 	n.LastAction = &v1alpha1.NodeAction{Type: string(t), Attempt: attempt, IssuedAt: *d.nowPtr()}
 	a := Action{Type: t, Node: n.Name}
+	obs := d.in.Nodes[n.Name]
 	switch t {
 	case ActionApplyTry:
 		a.TryTimeout = d.t.tryTimeout
+		// The commit has to land before the node's own revert timer fires,
+		// with a margin for the call to reach the node.
+		deadline := metav1.NewTime(d.now.Add(d.t.tryTimeout - tryMargin))
+		n.Try = &v1alpha1.TryStatus{StartedAt: d.nowPtr(), BootID: obs.BootID, CommitDeadline: &deadline}
+	case ActionCommit:
+		if n.Try != nil {
+			a.ExpectBootID = n.Try.BootID
+			if n.Try.CommitDeadline != nil {
+				a.Deadline = n.Try.CommitDeadline.Time
+			}
+		}
 	case ActionReboot:
 		n.RebootCount++
+		a.ForfeitEtcd = isControlPlane(n, obs) && d.in.Cluster.EtcdMembers > 1
 	}
 	d.actions = append(d.actions, a)
+}
+
+// commitDeadlinePassed reports whether the try's commit window has closed.
+// A commit after it could land after the node reverted and persist the
+// reverted configuration unchecked, so the node fails instead.
+func (d *decider) commitDeadlinePassed(n *v1alpha1.NodeStatus) bool {
+	return n.Try != nil && n.Try.CommitDeadline != nil && !d.now.Time.Before(n.Try.CommitDeadline.Time)
+}
+
+const msgCommitWindowClosed = "the commit window of the try closed before the configuration was committed; the node reverts on its own, resume to try again"
+
+// held returns why nothing new may start on the cluster, or "".
+func (d *decider) held() string {
+	if len(d.in.Cluster.Holds) == 0 {
+		return ""
+	}
+	return "held: " + strings.Join(d.in.Cluster.Holds, "; ")
+}
+
+// versionHold returns why the node must wait for an upgrade before its
+// configuration applies, or "".
+func (d *decider) versionHold(n *v1alpha1.NodeStatus, obs Observation) string {
+	want := ""
+	for _, dn := range d.in.Desired.Nodes {
+		if dn.Name == n.Name {
+			want = dn.TalosVersion
+			break
+		}
+	}
+	if want == "" || obs.TalosVersion == "" || want == obs.TalosVersion {
+		return ""
+	}
+	return fmt.Sprintf("node runs Talos %s and the configuration was composed for %s; waiting for the upgrade", obs.TalosVersion, want)
 }
 
 // retry re-issues an idempotent action whose last attempt failed or was never
@@ -284,6 +342,8 @@ func (d *decider) committing(n *v1alpha1.NodeStatus) bool {
 		return d.complete(n)
 	case ok && !obs.InSync:
 		return d.fail(n, "node reverted the tried configuration before it was committed; the try timer expired or the node rebooted")
+	case d.commitDeadlinePassed(n):
+		return d.fail(n, msgCommitWindowClosed)
 	case d.since(n.PhaseStartTime) >= d.t.healthTimeout:
 		return d.fail(n, fmt.Sprintf("commit did not persist within %s", d.t.healthTimeout))
 	case !ok:
@@ -541,6 +601,9 @@ func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 	if why != "" {
 		d.recordHealth(metav1.ConditionFalse, "NodeUnhealthy", n.Name+": "+why)
 		n.HealthySince = nil
+		if seen && obs.TalosReachable && !obs.PersistedInSync && d.commitDeadlinePassed(n) {
+			return d.fail(n, msgCommitWindowClosed)
+		}
 		if d.since(n.PhaseStartTime) >= d.t.healthTimeout {
 			return d.fail(n, fmt.Sprintf("not healthy within %s: %s", d.t.healthTimeout, why))
 		}
@@ -562,6 +625,9 @@ func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 		return false
 	}
 	if !obs.PersistedInSync {
+		if d.commitDeadlinePassed(n) {
+			return d.fail(n, msgCommitWindowClosed)
+		}
 		return d.toCommitting(n)
 	}
 	n.AppliedDigest = n.DesiredDigest
@@ -598,6 +664,7 @@ func (d *decider) complete(n *v1alpha1.NodeStatus) bool {
 	n.PersistedInSync = true
 	n.BootID = ""
 	n.RebootCount = 0
+	n.Try = nil
 	n.Message = ""
 	d.event(false, ReasonNodeCompleted, fmt.Sprintf("node %s runs the configuration of revision %s", n.Name, d.st.Rollout.Revision))
 	if n.CordonedByController {
@@ -732,6 +799,9 @@ func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 // only; the controller leaves learners out.
 func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptive bool) string {
 	c := d.in.Cluster
+	if msg := d.held(); msg != "" {
+		return msg
+	}
 	if !c.ChecksPassing {
 		d.recordHealth(metav1.ConditionFalse, "ChecksFailing", c.ChecksMessage)
 		return "waiting for health checks to pass: " + c.ChecksMessage

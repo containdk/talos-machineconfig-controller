@@ -106,7 +106,7 @@ func committingInput(t *testing.T) Input {
 	require.Equal(t, node(t, d, "w1").Phase, v1alpha1.NodeVerifying)
 	in.Status, in.Now = d.Status, in.Now.Add(30*time.Second)
 	d = Decide(in)
-	require.Equal(t, d.Actions, acts(act(ActionCommit, "w1")))
+	assertCommit(t, d, "w1")
 	in.Status = d.Status
 	return in
 }
@@ -121,7 +121,7 @@ func TestCommitIsRetriedAfterAnInterruption(t *testing.T) {
 	in.Status = d.Status
 	in.Now = in.Now.Add(15 * time.Second)
 	d = Decide(in)
-	assert.Equal(t, d.Actions, acts(act(ActionCommit, "w1")))
+	assertCommit(t, d, "w1")
 	assert.Equal(t, lastAction(t, d, "w1").Attempt, int32(2))
 
 	in.Status = d.Status
