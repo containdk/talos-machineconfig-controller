@@ -406,6 +406,11 @@ spec:
                         issuedAt:
                           format: date-time
                           type: string
+                        rejected:
+                          description: |-
+                            Rejected is set when the node refused the configuration itself, as
+                            opposed to a transport failure. A rejection is not retried.
+                          type: boolean
                         type:
                           description: Type is DryRun, ApplyTry, Commit, ApplyStaged
                             or Reboot.

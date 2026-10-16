@@ -270,6 +270,11 @@ type NodeAction struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=256
 	Error string `json:"error,omitempty"`
+
+	// Rejected is set when the node refused the configuration itself, as
+	// opposed to a transport failure. A rejection is not retried.
+	// +optional
+	Rejected bool `json:"rejected,omitempty"`
 }
 
 // NodeStatus is the state of one node. It never holds configuration content.

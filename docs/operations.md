@@ -87,7 +87,9 @@ In `Preflight` the controller sends the resolved configuration with `dryRun` set
 Only an accepted dry run goes on to the gates, the approval, the try or the drain.
 
 A node that rejects the configuration pauses the rollout.
-The condition `Stalled` is `True` with reason `DryRunRejected`, the node is `Paused`, and `lastAction` holds the type `DryRun`, `acknowledged: false` and the node's message with quoted values removed.
+The condition `Stalled` is `True` with reason `DryRunRejected`, the node is `Paused`, and `lastAction` holds the type `DryRun`, `acknowledged: false`, `rejected: true` and the node's message with quoted values removed.
+A dry run that fails for another reason, such as the Talos API not answering, is not a rejection: `rejected` stays false and the controller issues it again, up to three times, before the node is `Failed`.
+A try, a commit or a staged apply the node refuses pauses the node the same way, with reason `ConfigRejected`.
 The controller does not retry it: the configuration in Git is wrong for that node.
 Fix it in a new revision, or if the node's state was the problem, fix that and resume as in section 6.
 

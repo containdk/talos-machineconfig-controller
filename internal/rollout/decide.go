@@ -63,6 +63,7 @@ const (
 	ReasonEtcdQuorum         = "EtcdQuorum"
 	ReasonDigestMismatch     = "DigestMismatch"
 	ReasonDryRunRejected     = "DryRunRejected"
+	ReasonConfigRejected     = "ConfigRejected"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the

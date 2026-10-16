@@ -199,7 +199,7 @@ A dry run changes nothing, so one that got no answer is issued again, at most th
 A try is issued again only while the active configuration differs from the desired one, which means no try is in effect; the same cap and delay apply.
 A commit and a stage are idempotent and follow the same rule, with the persisted slot as the evidence.
 A reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
-Even then the node goes back to Draining rather than rebooting directly, so the drain, volume detachment, approval, lease, budget, etcd quorum and controller-node checks all run again before the second reboot.
+Even then the node goes back to Draining rather than rebooting directly, and only once the approval, lease, budget, etcd quorum and controller-node gates pass again, because the drain itself evicts pods; the same gates and the volume detachment are checked once more before the second reboot.
 An acknowledged reboot is never issued again.
 
 **Consequences.**
@@ -221,7 +221,7 @@ Once the node has been healthy for the stabilisation period, the same bytes are 
 The controller never issues a second try while the first may be active: Talos would take the tried configuration as the revert target.
 A try is only repeated while the active configuration differs from the desired one.
 Nor is a staged apply ever issued while a try may be active: in Talos v1.14.1 every apply other than a try or a dry run cancels the revert timer, so a staged apply during a try would leave the tried configuration active with no revert coming.
-The disruptive path never tries, and a node found with an active but unpersisted configuration is committed, not staged.
+The disruptive path never tries, and a node found with an active but unpersisted configuration, such as a try the controller lost track of, is verified and held healthy for the stabilisation period before it is committed, never committed on sight.
 
 **Consequences.**
 A node that loses its network under a tried change reverts on its own and comes back with its old configuration.
@@ -257,6 +257,8 @@ A configuration that fails there would otherwise be found out by a try, or worse
 Every node passes a dry run in `Preflight` before any gate, approval or action.
 The dry run sends the resolved bytes with `dryRun` set, so nothing on the node changes.
 A rejection, which Talos answers as `InvalidArgument`, pauses the node with the reason `DryRunRejected` and the node's sanitised message; a new revision or a resume after a fix retries it.
+The controller records a rejection as `lastAction.rejected`, apart from any other failure: a transport failure is retried like an unanswered dry run, since only the node's own refusal says the bytes are wrong.
+The same distinction holds for a try, a commit and a staged apply, where a rejection pauses with `ConfigRejected` and a transport failure is retried.
 A dry run is only issued in `Preflight`, so it never runs while a try is active.
 
 **Consequences.**

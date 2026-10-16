@@ -165,12 +165,23 @@ func ackDryRuns(st *v1alpha1.MachineConfigSetStatus) {
 }
 
 // reject records that Talos refused the node's last action.
+// reject records that the node refused the last action's bytes.
 func reject(name, err string) func(in *Input) {
+	return recordError(name, err, true)
+}
+
+// transientError records a transport failure of the last action.
+func transientError(name, err string) func(in *Input) {
+	return recordError(name, err, false)
+}
+
+func recordError(name, err string, rejected bool) func(in *Input) {
 	return func(in *Input) {
 		for i := range in.Status.Nodes {
 			if in.Status.Nodes[i].Name == name && in.Status.Nodes[i].LastAction != nil {
 				la := *in.Status.Nodes[i].LastAction
 				la.Error = err
+				la.Rejected = rejected
 				in.Status.Nodes[i].LastAction = &la
 			}
 		}
@@ -585,7 +596,7 @@ func TestDecide(t *testing.T) {
 			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionCommit, "w1"), 0) },
 		},
 		{
-			name: "a node that is active but not persisted is committed without a dry run",
+			name: "a node that is active but not persisted is verified, then committed without a dry run",
 			in: func() Input {
 				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": tried()})
 			},
@@ -601,7 +612,23 @@ func TestDecide(t *testing.T) {
 					},
 				},
 				{
-					name: "commit", after: 5 * time.Second,
+					name: "verifying, not committed yet", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionHealthy: condTrue}},
+				},
+				{
+					name: "unhealthy resets stabilisation and nothing is committed", after: 20 * time.Second,
+					change: func(in *Input) { obs(in, "w1", func(o *Observation) { o.KubeReady = false }) },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionHealthy: condFalse}},
+				},
+				{
+					name: "healthy again", after: 10 * time.Second,
+					change: func(in *Input) { obs(in, "w1", func(o *Observation) { o.KubeReady = true }) },
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow},
+				},
+				{
+					name: "stable, commit", after: 30 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": committing},
 						actions: acts(act(ActionCommit, "w1")), requeue: requeueFast},
 				},

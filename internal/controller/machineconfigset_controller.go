@@ -348,13 +348,15 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 				r.actionErrors[nodeKey{setKey, a.Node}] = msg
 				r.mu.Unlock()
 				if tracked(a.Type) {
-					r.recordAction(ctx, set, a.Node, false, msg)
+					// A rejection is the node refusing the bytes; anything else
+					// is transport and is retried by Decide.
+					r.recordAction(ctx, set, a.Node, false, msg, errors.Is(err, talos.ErrRejected))
 				}
 			}
 			return ctrl.Result{RequeueAfter: actionRetryInterval}, nil
 		}
 		if tracked(a.Type) {
-			r.recordAction(ctx, set, a.Node, true, "")
+			r.recordAction(ctx, set, a.Node, true, "", false)
 		}
 	}
 
@@ -570,7 +572,7 @@ func tracked(t rollout.ActionType) bool {
 // recordAction persists the outcome of the node's LastAction. It is best
 // effort: if the patch fails, Decide still recovers from observation, and only
 // the faster path for an acknowledged reboot is lost.
-func (r *MachineConfigSetReconciler) recordAction(ctx context.Context, set *v1alpha1.MachineConfigSet, node string, ack bool, msg string) {
+func (r *MachineConfigSetReconciler) recordAction(ctx context.Context, set *v1alpha1.MachineConfigSet, node string, ack bool, msg string, rejected bool) {
 	base := set.DeepCopy()
 	changed := false
 	for i := range set.Status.Nodes {
@@ -581,6 +583,7 @@ func (r *MachineConfigSetReconciler) recordAction(ctx context.Context, set *v1al
 		la := *n.LastAction
 		la.Acknowledged = ack
 		la.Error = truncate(msg, 256)
+		la.Rejected = rejected
 		n.LastAction = &la
 		changed = true
 	}

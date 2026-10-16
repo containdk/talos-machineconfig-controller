@@ -164,5 +164,5 @@ func TestDryRunIsReissuedThenFails(t *testing.T) {
 	assert.Equal(t, dryRuns, maxApplyAttempts)
 	assert.Equal(t, count([]Decision{d}, ActionApplyTry, "w1"), 0)
 	assert.Equal(t, node(t, d, "w1").Phase, v1alpha1.NodeFailed)
-	assert.Contains(t, node(t, d, "w1").Message, "the dry run got no answer after 3 attempts")
+	assert.Contains(t, node(t, d, "w1").Message, "the dry run did not succeed in 3 attempts")
 }

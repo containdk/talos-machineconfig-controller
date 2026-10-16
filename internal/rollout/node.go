@@ -87,8 +87,10 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	}
 	if obs.InSync {
 		// Active but not persisted: a try this controller lost track of, or
-		// one someone else issued. Committing it is what a try is for.
-		return d.toCommitting(n)
+		// one someone else issued. It is verified like any other try and
+		// committed only after the stabilisation period.
+		d.toVerifying(n)
+		return true
 	}
 	if done := d.dryRun(n); !done {
 		return false
@@ -132,15 +134,20 @@ func (d *decider) dryRun(n *v1alpha1.NodeStatus) bool {
 	if last.Acknowledged {
 		return true
 	}
-	if last.Error != "" {
+	if last.Rejected {
 		d.pause(n, ReasonDryRunRejected, "the node rejected the configuration: "+last.Error)
 		return false
 	}
-	// Not recorded yet: the controller is still running it, or died before it
-	// did. A dry run changes nothing, so it is simply issued again.
+	// A transport failure, or not recorded yet because the controller is
+	// still running it or died before it did. A dry run changes nothing, so
+	// it is simply issued again.
 	if d.since(&last.IssuedAt) >= applyRetryDelay {
 		if last.Attempt >= maxApplyAttempts {
-			d.fail(n, fmt.Sprintf("the dry run got no answer after %d attempts", last.Attempt))
+			msg := fmt.Sprintf("the dry run did not succeed in %d attempts", last.Attempt)
+			if last.Error != "" {
+				msg += ": " + last.Error
+			}
+			d.fail(n, msg)
 			return false
 		}
 		d.setPhase(n, v1alpha1.NodePreflight)
@@ -185,6 +192,12 @@ func (d *decider) retry(n *v1alpha1.NodeStatus, t ActionType, what string) bool 
 		d.issue(n, t)
 		d.setMessage(n, what)
 		d.requeue = requeueFast
+		return false
+	}
+	if last.Rejected {
+		// The node validated the configuration against its own state and
+		// refused it. Repeating the same bytes cannot change that.
+		d.pause(n, ReasonConfigRejected, fmt.Sprintf("the node rejected the %s: %s", what, last.Error))
 		return false
 	}
 	if last.Acknowledged && last.Error == "" && d.since(&last.IssuedAt) < d.t.healthTimeout {
@@ -423,9 +436,26 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 		return true
 	}
 	if d.mayReissueReboot(n, obs, ok) {
-		// Back through Draining rather than rebooting from here: the drain,
-		// volume detachment, approval, lease, budget, etcd quorum and controller
-		// node checks may all have changed since the first reboot passed them.
+		// Back through Draining rather than rebooting from here, and only once
+		// the gates pass: the drain itself evicts pods, so approval, lease,
+		// budget, etcd quorum and the controller node are checked before it
+		// restarts, and again before the reboot.
+		g := d.rebootGates(n, obs)
+		switch g.kind {
+		case gateApproval:
+			return d.awaitApproval(n)
+		case gatePause:
+			return d.pause(n, g.reason, g.msg)
+		case gateLease:
+			d.action(ActionAcquireLease, "")
+			d.setMessage(n, "the reboot never reached the node; "+g.msg+" before draining again")
+			d.requeue = requeueSlow
+			return false
+		case gateWait:
+			d.setMessage(n, "the reboot never reached the node; "+g.msg+" before draining again")
+			d.requeue = requeueSlow
+			return false
+		}
 		d.event(true, ReasonRebootReissued, fmt.Sprintf(
 			"node %s still runs its pre-reboot boot and Talos never accepted the reboot; draining and checking every gate before rebooting again", n.Name))
 		d.toDraining(n, obs)
