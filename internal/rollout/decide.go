@@ -17,6 +17,7 @@ const (
 
 	maxMessage     = 256
 	maxRebootPaths = 10
+	maxChanges     = 32
 
 	requeueFast = 5 * time.Second
 	requeueSlow = 10 * time.Second
@@ -28,6 +29,9 @@ const (
 	// first provably never reached the node, see mayReissueReboot.
 	maxRebootAttempts = 2
 	rebootRetryDelay  = 2 * time.Minute
+	// tryMargin is added to the time Applying and Verifying may take, so the
+	// node's own revert timer never fires on a configuration being verified.
+	tryMargin = 2 * time.Minute
 
 	// maxSteps bounds the transitions one node takes in a single decision.
 	// The longest chain without an action is Pending, Preflight, Verifying,
@@ -47,6 +51,7 @@ const (
 	ReasonNodeRebooting    = "NodeRebooting"
 	ReasonRebootReissued   = "RebootReissued"
 	ReasonApprovalRequired = "ApprovalRequired"
+	ReasonDiffOnly         = "DiffOnly"
 )
 
 // Reasons a rollout pauses, used for both the event and the Stalled condition.
@@ -56,6 +61,7 @@ const (
 	ReasonSingleControlPlane = "SingleControlPlane"
 	ReasonEtcdQuorum         = "EtcdQuorum"
 	ReasonDigestMismatch     = "DigestMismatch"
+	ReasonDryRunRejected     = "DryRunRejected"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the
@@ -74,6 +80,12 @@ type timings struct {
 	rebootStabilize time.Duration
 	rebootTimeout   time.Duration
 	drainTimeout    time.Duration
+	// cooldown is the pause between nodes. Zero means none: a policy the API
+	// server did not default is taken literally here.
+	cooldown time.Duration
+	// tryTimeout is when a tried configuration reverts on its own. It covers
+	// Applying, Verifying and the stabilisation period, with a margin.
+	tryTimeout time.Duration
 }
 
 func timingsFor(p v1alpha1.RolloutPolicy) timings {
@@ -83,13 +95,16 @@ func timingsFor(p v1alpha1.RolloutPolicy) timings {
 		}
 		return d.Duration
 	}
-	return timings{
+	t := timings{
 		healthTimeout:   or(p.HealthChecks.Timeout, defaultHealthTimeout),
 		stabilization:   or(p.HealthChecks.StabilizationPeriod, defaultStabilization),
 		rebootStabilize: or(p.HealthChecks.RebootStabilizationPeriod, defaultRebootStabilize),
 		rebootTimeout:   or(p.RebootTimeout, defaultRebootTimeout),
 		drainTimeout:    or(p.Drain.Timeout, defaultDrainTimeout),
+		cooldown:        max(p.Cooldown.Duration, 0),
 	}
+	t.tryTimeout = 2*t.healthTimeout + t.stabilization + tryMargin
+	return t
 }
 
 // stall is why the rollout cannot progress until someone acts.
@@ -112,6 +127,8 @@ type decider struct {
 	stall  *stall
 	// unreachable lists known nodes that did not answer while idle.
 	unreachable []string
+	// diffOnlyNodes lists nodes that differ while the mode is DiffOnly.
+	diffOnlyNodes []string
 }
 
 // Decide returns the next status and actions. See the package documentation.
@@ -216,7 +233,7 @@ func (d *decider) runIdle() {
 		n := &d.st.Nodes[i]
 		obs, reachable := d.reachable(n)
 		switch {
-		case reachable && obs.InSync:
+		case reachable && obs.InSync && obs.PersistedInSync:
 			d.markInSync(n)
 		case !reachable && (n.Phase == "" || n.Phase == v1alpha1.NodeAwaitingNode):
 			d.setPhase(n, v1alpha1.NodeAwaitingNode)
@@ -229,6 +246,10 @@ func (d *decider) runIdle() {
 		}
 	}
 	if needRollout {
+		if d.diffOnly() {
+			d.reportOnly()
+			return
+		}
 		d.startRollout()
 		return
 	}
@@ -252,6 +273,36 @@ func (d *decider) runIdle() {
 
 const msgAwaitingNode = "Talos API not answering; waiting for the node to be installed"
 
+func (d *decider) diffOnly() bool {
+	return d.in.Mode != v1alpha1.ModeReconcile
+}
+
+// reportOnly records what a rollout would change and starts none: the set is
+// in DiffOnly mode.
+func (d *decider) reportOnly() {
+	var differ []string
+	for i := range d.st.Nodes {
+		n := &d.st.Nodes[i]
+		obs, reachable := d.reachable(n)
+		if !reachable || (obs.InSync && obs.PersistedInSync) {
+			continue
+		}
+		d.setPhase(n, v1alpha1.NodeOutOfSync)
+		d.updateDiff(n, obs)
+		msg := fmt.Sprintf("%d path(s) differ", n.ChangeCount)
+		if obs.InSync {
+			msg = "active configuration matches but the persisted one differs"
+		}
+		if n.RebootRequired {
+			msg += "; a reboot would be needed"
+		}
+		d.setMessage(n, msg+"; spec.mode is DiffOnly, nothing is applied")
+		differ = append(differ, n.Name)
+	}
+	d.diffOnlyNodes = differ
+	d.requeue = 0
+}
+
 func (d *decider) startRollout() {
 	r := &v1alpha1.RolloutStatus{
 		Revision:  d.in.Desired.Revision,
@@ -264,13 +315,13 @@ func (d *decider) startRollout() {
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
 		obs, reachable := d.reachable(n)
-		if (reachable && obs.InSync) || (!reachable && n.Phase == v1alpha1.NodeAwaitingNode) {
+		if (reachable && obs.InSync && obs.PersistedInSync) || (!reachable && n.Phase == v1alpha1.NodeAwaitingNode) {
 			continue
 		}
 		d.setPhase(n, v1alpha1.NodePending)
 		d.setMessage(n, "")
 		if reachable {
-			d.updateRebootInfo(n, obs)
+			d.updateDiff(n, obs)
 		}
 		r.RequiresReboot = r.RequiresReboot || n.RebootRequired
 		pending++
@@ -297,6 +348,13 @@ func (d *decider) runActive() {
 		// Decide never sets Failed on a rollout; a failed node pauses it.
 		r.Phase = v1alpha1.RolloutPaused
 	}
+	if d.diffOnly() {
+		// Nothing is issued while the mode is DiffOnly. A node mid-try reverts
+		// on its own; a drained node stays cordoned. Phase clocks keep running,
+		// so a long pause ends in timeouts an operator resumes from.
+		d.pauseRollout(ReasonDiffOnly, "spec.mode is DiffOnly; the rollout waits until it is Reconcile")
+		return
+	}
 	if d.in.ResumeRequested {
 		d.resume()
 	}
@@ -304,6 +362,13 @@ func (d *decider) runActive() {
 
 	for {
 		i := d.currentNode()
+		if i == cooldownWait {
+			r.CurrentNode = ""
+			r.Phase = v1alpha1.RolloutProgressing
+			r.Message = fmt.Sprintf("cooling down for %s before the next node", d.t.cooldown)
+			d.requeue = d.cooldownLeft()
+			return
+		}
 		if i < 0 {
 			d.completeRollout()
 			return
@@ -326,9 +391,13 @@ func (d *decider) runActive() {
 	}
 }
 
+// cooldownWait is what currentNode returns while the next node waits for the cooldown.
+const cooldownWait = -2
+
 // currentNode returns the node in progress, else the first pending node in
 // order, else -1. A node in progress always wins, so a node that joins the
-// rollout late never interrupts one already being worked on.
+// rollout late never interrupts one already being worked on. A pending node
+// starts only once the cooldown since the last completion has passed.
 func (d *decider) currentNode() int {
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
@@ -338,10 +407,31 @@ func (d *decider) currentNode() int {
 	}
 	for i := range d.st.Nodes {
 		if d.st.Nodes[i].Phase == v1alpha1.NodePending {
+			if d.cooldownLeft() > 0 {
+				return cooldownWait
+			}
 			return i
 		}
 	}
 	return -1
+}
+
+// cooldownLeft is how long the next node still waits after the last completion.
+func (d *decider) cooldownLeft() time.Duration {
+	if d.t.cooldown <= 0 {
+		return 0
+	}
+	var last *metav1.Time
+	for i := range d.st.Nodes {
+		n := &d.st.Nodes[i]
+		if n.Phase == v1alpha1.NodeCompleted && n.PhaseStartTime != nil && (last == nil || n.PhaseStartTime.After(last.Time)) {
+			last = n.PhaseStartTime
+		}
+	}
+	if last == nil {
+		return 0
+	}
+	return max(d.t.cooldown-d.since(last), 0)
 }
 
 // terminal reports whether a node needs nothing more in this rollout. A
@@ -370,6 +460,7 @@ func (d *decider) resume() {
 		d.setPhase(n, v1alpha1.NodePending)
 		d.setMessage(n, "")
 		n.BootID = ""
+		n.RebootCount = 0
 		resumed = append(resumed, n.Name)
 	}
 	if len(resumed) == 0 && r.Phase != v1alpha1.RolloutPaused {
@@ -397,12 +488,12 @@ func (d *decider) refreshWaitingNodes() {
 		case !reachable:
 			d.setPhase(n, v1alpha1.NodeAwaitingNode)
 			d.setMessage(n, msgAwaitingNode)
-		case obs.InSync:
+		case obs.InSync && obs.PersistedInSync:
 			d.markInSync(n)
 		default:
 			d.setPhase(n, v1alpha1.NodePending)
 			d.setMessage(n, "")
-			d.updateRebootInfo(n, obs)
+			d.updateDiff(n, obs)
 			d.st.Rollout.RequiresReboot = d.st.Rollout.RequiresReboot || n.RebootRequired
 		}
 	}
@@ -482,17 +573,28 @@ func (d *decider) markInSync(n *v1alpha1.NodeStatus) {
 	n.AppliedDigest = n.DesiredDigest
 	n.RebootRequired = false
 	n.RebootPaths = nil
+	n.Changes = nil
+	n.ChangeCount = 0
+	n.PersistedInSync = true
 	n.BootID = ""
+	n.RebootCount = 0
 	n.HealthySince = nil
 	n.Message = ""
 }
 
-func (d *decider) updateRebootInfo(n *v1alpha1.NodeStatus, obs Observation) {
+// updateDiff copies what the comparison found into the node's status.
+func (d *decider) updateDiff(n *v1alpha1.NodeStatus, obs Observation) {
 	n.RebootRequired = obs.NeedsReboot
 	n.RebootPaths = nil
 	if obs.NeedsReboot && len(obs.RebootPaths) > 0 {
 		n.RebootPaths = slices.Clone(obs.RebootPaths[:min(len(obs.RebootPaths), maxRebootPaths)])
 	}
+	n.Changes = nil
+	if len(obs.Changes) > 0 {
+		n.Changes = slices.Clone(obs.Changes[:min(len(obs.Changes), maxChanges)])
+	}
+	n.ChangeCount = int32(max(obs.ChangeCount, len(obs.Changes)))
+	n.PersistedInSync = obs.PersistedInSync
 }
 
 func (d *decider) action(t ActionType, node string) {

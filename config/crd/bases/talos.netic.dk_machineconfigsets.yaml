@@ -434,6 +434,12 @@ spec:
                         stabilisation periods count from it.
                       format: date-time
                       type: string
+                    rebootCount:
+                      description: |-
+                        RebootCount is how many reboots this rollout has issued for the node. The
+                        controller issues at most two without an operator's resume.
+                      format: int32
+                      type: integer
                     rebootPaths:
                       description: RebootPaths are the configuration paths that made
                         the change disruptive, at most 10.

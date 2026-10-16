@@ -180,8 +180,13 @@ func TestClientUnreachableNode(t *testing.T) {
 		call func(context.Context) error
 	}{
 		{name: "MachineConfig", call: func(ctx context.Context) error { _, err := c.MachineConfig(ctx, addr); return err }},
+		{name: "PersistedConfig", call: func(ctx context.Context) error { _, err := c.PersistedConfig(ctx, addr); return err }},
 		{name: "Apply", call: func(ctx context.Context) error {
 			_, err := c.Apply(ctx, addr, []byte("x"), ApplyNoReboot, true)
+			return err
+		}},
+		{name: "ApplyTry", call: func(ctx context.Context) error {
+			_, err := c.ApplyTry(ctx, addr, []byte("x"), time.Minute)
 			return err
 		}},
 		{name: "Reboot", call: func(ctx context.Context) error { return c.Reboot(ctx, addr) }},
@@ -237,6 +242,88 @@ func TestApplyRejectsUnknownMode(t *testing.T) {
 	_, err = c.Apply(t.Context(), "10.0.0.1", nil, ApplyMode("Reboot"), false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported apply mode")
+	assert.False(t, errors.Is(err, ErrRejected), "a local check is not a verdict from the node")
+}
+
+func TestApplyTryRejectsTimeout(t *testing.T) {
+	c, err := NewFactory().New(t.Context(), talosconfig("a", map[string]pki{"a": newPKI(t)}), "")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			_, err := c.ApplyTry(t.Context(), "10.0.0.1", []byte("x"), timeout)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "timeout")
+			assert.False(t, errors.Is(err, ErrRejected))
+			assert.Empty(t, c.(*client).conns, "rejected before dialling")
+		})
+	}
+}
+
+func TestWrapApplyError(t *testing.T) {
+	tests := []struct {
+		name         string
+		err          error
+		wantRejected bool
+		wantCode     codes.Code
+	}{
+		{
+			name:         "invalid argument",
+			err:          status.Error(codes.InvalidArgument, "yaml: cannot unmarshal `s3cr3t` into int\nline 2 \"more\""),
+			wantRejected: true,
+			wantCode:     codes.InvalidArgument,
+		},
+		{name: "failed precondition", err: status.Error(codes.FailedPrecondition, "another apply in progress"), wantCode: codes.FailedPrecondition},
+		{name: "unavailable", err: status.Error(codes.Unavailable, "connection refused"), wantCode: codes.Unavailable},
+		{name: "plain", err: errors.New("empty apply response"), wantCode: codes.Unknown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := wrapApplyError("10.0.0.1", "apply configuration", tt.err)
+			require.Error(t, err)
+			assert.Equal(t, errors.Is(err, ErrRejected), tt.wantRejected)
+			assert.Equal(t, status.Code(err), tt.wantCode)
+			assert.Contains(t, err.Error(), "10.0.0.1")
+			assert.NotContains(t, err.Error(), "s3cr3t")
+			assert.NotContains(t, err.Error(), "more")
+		})
+	}
+
+	assert.NoError(t, wrapApplyError("n", "op", nil))
+	assert.False(t, errors.Is(wrapError("n", "op", status.Error(codes.InvalidArgument, "x")), ErrRejected),
+		"only an apply classifies InvalidArgument as a rejection")
+}
+
+type notFoundErr struct{ error }
+
+func (notFoundErr) NotFoundError() {}
+
+func TestNotPersisted(t *testing.T) {
+	other := errors.New("other")
+
+	assert.ErrorIs(t, notPersisted(notFoundErr{errors.New("resource doesn't exist")}), ErrNotPersisted)
+	assert.ErrorIs(t, notPersisted(fmt.Errorf("wrapped: %w", notFoundErr{errors.New("x")})), ErrNotPersisted)
+	assert.True(t, notPersisted(other) == other)
+
+	err := wrapError("10.0.0.1", "read persisted machine config", ErrNotPersisted)
+	assert.ErrorIs(t, err, ErrNotPersisted)
+	assert.Contains(t, err.Error(), "10.0.0.1")
+}
+
+func TestMemberAlarmed(t *testing.T) {
+	alarms := []*machineapi.EtcdAlarm{
+		{MemberAlarms: []*machineapi.EtcdMemberAlarm{{MemberId: 7, Alarm: machineapi.EtcdMemberAlarm_NOSPACE}}},
+		{MemberAlarms: []*machineapi.EtcdMemberAlarm{{MemberId: 9, Alarm: machineapi.EtcdMemberAlarm_CORRUPT}}},
+	}
+
+	assert.True(t, memberAlarmed(alarms, 7))
+	assert.True(t, memberAlarmed(alarms, 9))
+	assert.False(t, memberAlarmed(alarms, 8))
+	assert.False(t, memberAlarmed(nil, 7))
+	assert.False(t, memberAlarmed([]*machineapi.EtcdAlarm{{}}, 7))
 }
 
 func TestWrapError(t *testing.T) {

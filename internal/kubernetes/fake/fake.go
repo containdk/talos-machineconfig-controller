@@ -16,6 +16,7 @@ import (
 const (
 	MethodNode             = "Node"
 	MethodUnavailableNodes = "UnavailableNodes"
+	MethodAPIServerReady   = "APIServerReady"
 	MethodCordon           = "Cordon"
 	MethodUncordon         = "Uncordon"
 	MethodDrainStep        = "DrainStep"
@@ -33,6 +34,7 @@ type Call struct {
 type Cluster struct {
 	mu        sync.Mutex
 	nodes     map[string]kubernetes.NodeState
+	apiServer map[string]bool
 	pods      map[string][]string
 	blocked   map[string][]string
 	migrating map[string][]string
@@ -47,6 +49,7 @@ var _ kubernetes.Cluster = (*Cluster)(nil)
 func NewCluster() *Cluster {
 	return &Cluster{
 		nodes:     map[string]kubernetes.NodeState{},
+		apiServer: map[string]bool{},
 		pods:      map[string][]string{},
 		blocked:   map[string][]string{},
 		migrating: map[string][]string{},
@@ -68,6 +71,14 @@ func (c *Cluster) DeleteNode(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.nodes, name)
+}
+
+// SetAPIServerReady sets what APIServerReady reports for the node. A node it
+// was never called for reports false.
+func (c *Cluster) SetAPIServerReady(node string, ready bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.apiServer[node] = ready
 }
 
 // SetPods replaces the node's queue of pods to evict. Each DrainStep removes one.
@@ -187,6 +198,15 @@ func (c *Cluster) UnavailableNodes(context.Context) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+func (c *Cluster) APIServerReady(_ context.Context, name string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.begin(MethodAPIServerReady, name); err != nil {
+		return false, err
+	}
+	return c.apiServer[name], nil
 }
 
 func (c *Cluster) Cordon(_ context.Context, name string) (bool, error) {

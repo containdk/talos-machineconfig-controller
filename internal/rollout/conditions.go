@@ -30,6 +30,10 @@ func (d *decider) setConditions() {
 	switch {
 	case active:
 		set(v1alpha1.ConditionReady, metav1.ConditionFalse, string(r.Phase), r.Message)
+	case len(d.diffOnlyNodes) > 0:
+		set(v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonDiffOnly,
+			fmt.Sprintf("%d node(s) differ from Git and spec.mode is DiffOnly: %s",
+				len(d.diffOnlyNodes), strings.Join(d.diffOnlyNodes, ", ")))
 	case len(d.unreachable) > 0:
 		set(v1alpha1.ConditionReady, metav1.ConditionUnknown, "NodesUnreachable",
 			"Talos API not answering on "+strings.Join(d.unreachable, ", "))

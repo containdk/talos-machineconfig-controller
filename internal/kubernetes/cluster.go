@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -112,4 +113,41 @@ func (k *cluster) setUnschedulable(ctx context.Context, name string, value bool)
 		return was, fmt.Errorf("setting node %s unschedulable=%t: %w", name, value, err)
 	}
 	return was, nil
+}
+
+const (
+	// Talos runs kube-apiserver as a static pod that the kubelet mirrors into
+	// kube-system with the label k8s-app=kube-apiserver.
+	apiServerLabelKey   = "k8s-app"
+	apiServerLabelValue = "kube-apiserver"
+)
+
+func (k *cluster) APIServerReady(ctx context.Context, name string) (bool, error) {
+	var pods corev1.PodList
+	err := k.c.List(ctx, &pods,
+		client.InNamespace(metav1.NamespaceSystem),
+		client.MatchingLabels{apiServerLabelKey: apiServerLabelValue},
+		client.MatchingFields{podNodeNameField: name},
+	)
+	if err != nil {
+		return false, fmt.Errorf("listing kube-apiserver pods on node %s: %w", name, err)
+	}
+	for i := range pods.Items {
+		if podRunningAndReady(&pods.Items[i]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func podRunningAndReady(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodRunning {
+		return false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }

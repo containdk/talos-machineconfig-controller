@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
 )
@@ -17,30 +18,47 @@ type Method string
 
 // Methods of talos.Client and talos.Factory.
 const (
-	MethodNew           Method = "New"
-	MethodMachineConfig Method = "MachineConfig"
-	MethodApply         Method = "Apply"
-	MethodReboot        Method = "Reboot"
-	MethodBootID        Method = "BootID"
-	MethodHealth        Method = "Health"
-	MethodEtcdMembers   Method = "EtcdMembers"
-	MethodEtcdHealthy   Method = "EtcdHealthy"
-	MethodClose         Method = "Close"
+	MethodNew             Method = "New"
+	MethodMachineConfig   Method = "MachineConfig"
+	MethodPersistedConfig Method = "PersistedConfig"
+	MethodApply           Method = "Apply"
+	MethodApplyTry        Method = "ApplyTry"
+	MethodReboot          Method = "Reboot"
+	MethodBootID          Method = "BootID"
+	MethodHealth          Method = "Health"
+	MethodEtcdMembers     Method = "EtcdMembers"
+	MethodEtcdHealthy     Method = "EtcdHealthy"
+	MethodClose           Method = "Close"
 )
 
 // Node is the state of one fake node. The zero value is a reachable node.
+//
+// Active and Persisted are the two MachineConfig slots Talos keeps: Active
+// is what runs, Persisted is what the next boot loads. A NoReboot apply
+// sets both, a Staged apply sets Persisted, a try sets Active. A nil
+// Persisted is a node in maintenance mode.
 type Node struct {
-	Active []byte
-	Staged []byte
-	BootID string
-	Health talos.NodeHealth
+	Active    []byte
+	Persisted []byte
+	BootID    string
+	Health    talos.NodeHealth
+
+	// TryDeadline is when an active try reverts; zero when no try is active.
+	TryDeadline time.Time
+	// TriedConfig is the configuration the active try activated.
+	TriedConfig []byte
+	// RevertConfig is what Active becomes when the try reverts: whatever
+	// was active when the try was issued, as in Talos.
+	RevertConfig []byte
 
 	// EtcdMember marks a control-plane node. Hostname and MemberID describe its member.
 	EtcdMember  bool
 	EtcdHealthy bool
-	Learner     bool
-	Hostname    string
-	MemberID    uint64
+	// EtcdAlarm raises an etcd alarm for this member, which makes it unhealthy.
+	EtcdAlarm bool
+	Learner   bool
+	Hostname  string
+	MemberID  uint64
 
 	Unreachable bool
 	// Rebooting is set by Reboot and cleared by CompleteReboot.
@@ -50,11 +68,12 @@ type Node struct {
 	DryRunResult talos.ApplyResult
 }
 
-// HealthyNode returns a reachable, running, ready node with cfg active.
+// HealthyNode returns a reachable, running, ready node with cfg active and persisted.
 func HealthyNode(cfg []byte) Node {
 	return Node{
-		Active: bytes.Clone(cfg),
-		Health: talos.NodeHealth{Stage: "running", Ready: true},
+		Active:    bytes.Clone(cfg),
+		Persisted: bytes.Clone(cfg),
+		Health:    talos.NodeHealth{Stage: "running", Ready: true},
 	}
 }
 
@@ -66,7 +85,9 @@ type Op struct {
 	Mode   talos.ApplyMode
 	DryRun bool
 	Config []byte
-	Err    error
+	// Timeout is the try timeout of an ApplyTry.
+	Timeout time.Duration
+	Err     error
 }
 
 // Fake is a talos.Factory. Every Client it returns shares its nodes.
@@ -74,6 +95,7 @@ type Fake struct {
 	mu sync.Mutex
 
 	autoRecover bool
+	now         func() time.Time
 
 	nodes   map[string]*Node
 	errs    map[errKey]error
@@ -99,6 +121,7 @@ var _ talos.Factory = (*Fake)(nil)
 // New returns an empty Fake.
 func New() *Fake {
 	return &Fake{
+		now:   time.Now,
 		nodes: map[string]*Node{},
 		errs:  map[errKey]error{},
 	}
@@ -123,6 +146,18 @@ func (f *Fake) SetAutoRecover(on bool) {
 	defer f.mu.Unlock()
 
 	f.autoRecover = on
+}
+
+// SetClock replaces the clock ApplyTry stamps deadlines with. A nil clock restores time.Now.
+func (f *Fake) SetClock(now func() time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if now == nil {
+		now = time.Now
+	}
+
+	f.now = now
 }
 
 // RemoveNode deletes a node; calls to it then fail as unreachable.
@@ -185,8 +220,9 @@ func (f *Fake) SetError(method Method, node string, err error) {
 	f.errs[k] = err
 }
 
-// CompleteReboot brings a rebooting node back: staged configuration becomes
-// active, the boot ID changes and the node is reachable again.
+// CompleteReboot brings a rebooting node back: the persisted configuration
+// becomes active, any try is dropped, the boot ID changes and the node is
+// reachable again.
 func (f *Fake) CompleteReboot(addr string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -203,6 +239,47 @@ func (f *Fake) CompleteReboot(addr string) error {
 	f.completeReboot(addr, n)
 
 	return nil
+}
+
+// RevertTry ends a node's try as Talos does when the timer fires: Active
+// becomes the revert target. It fails when no try is active.
+func (f *Fake) RevertTry(addr string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	n, ok := f.nodes[addr]
+	if !ok {
+		return fmt.Errorf("fake: unknown node %s", addr)
+	}
+
+	if n.TryDeadline.IsZero() {
+		return fmt.Errorf("fake: node %s has no active try", addr)
+	}
+
+	revertTry(n)
+
+	return nil
+}
+
+// ExpireTries reverts every try whose deadline is at or before now, and
+// returns the addresses reverted.
+func (f *Fake) ExpireTries(now time.Time) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var reverted []string
+
+	for addr, n := range f.nodes {
+		if !n.TryDeadline.IsZero() && !now.Before(n.TryDeadline) {
+			revertTry(n)
+
+			reverted = append(reverted, addr)
+		}
+	}
+
+	slices.Sort(reverted)
+
+	return reverted
 }
 
 // Ops returns a copy of the operation log.
@@ -287,14 +364,23 @@ func (f *Fake) nextBootID(addr string) string {
 }
 
 func (f *Fake) completeReboot(addr string, n *Node) {
-	if n.Staged != nil {
-		n.Active = n.Staged
-		n.Staged = nil
-	}
+	n.Active = bytes.Clone(n.Persisted)
+	clearTry(n)
 
 	n.BootID = f.nextBootID(addr)
 	n.Rebooting = false
 	n.Unreachable = false
+}
+
+func revertTry(n *Node) {
+	n.Active = n.RevertConfig
+	clearTry(n)
+}
+
+func clearTry(n *Node) {
+	n.TryDeadline = time.Time{}
+	n.TriedConfig = nil
+	n.RevertConfig = nil
 }
 
 // begin checks injected errors and reachability, and logs the call. It must be called with f.mu held.
@@ -353,6 +439,26 @@ func (c *client) MachineConfig(ctx context.Context, node string) ([]byte, error)
 	return bytes.Clone(n.Active), nil
 }
 
+func (c *client) PersistedConfig(ctx context.Context, node string) ([]byte, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodPersistedConfig, Node: node})
+	if err != nil {
+		return nil, err
+	}
+
+	if n.Persisted == nil {
+		return nil, fmt.Errorf("node %s: %w", node, talos.ErrNotPersisted)
+	}
+
+	return bytes.Clone(n.Persisted), nil
+}
+
+// Apply follows the Talos server: a dry run changes nothing, and any other
+// apply cancels an active try's timer before touching the slots. A Staged
+// apply therefore leaves a tried configuration active, with nothing left
+// to revert it until the next reboot.
 func (c *client) Apply(ctx context.Context, node string, cfg []byte, mode talos.ApplyMode, dryRun bool) (talos.ApplyResult, error) {
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
@@ -377,15 +483,41 @@ func (c *client) Apply(ctx context.Context, node string, cfg []byte, mode talos.
 		return res, nil
 	}
 
+	clearTry(n)
+
 	switch mode {
 	case talos.ApplyNoReboot:
 		n.Active = bytes.Clone(cfg)
-		n.Staged = nil
+		n.Persisted = bytes.Clone(cfg)
 	case talos.ApplyStaged:
-		n.Staged = bytes.Clone(cfg)
+		n.Persisted = bytes.Clone(cfg)
 	}
 
 	return talos.ApplyResult{Mode: string(mode)}, nil
+}
+
+// ApplyTry activates cfg until the deadline. The revert target is whatever
+// is active now, so a try issued during a try reverts to the first tried
+// configuration, as Talos does.
+func (c *client) ApplyTry(ctx context.Context, node string, cfg []byte, timeout time.Duration) (talos.ApplyResult, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	if timeout <= 0 {
+		return talos.ApplyResult{}, fmt.Errorf("try timeout must be positive, got %s", timeout)
+	}
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodApplyTry, Node: node, Config: cfg, Timeout: timeout})
+	if err != nil {
+		return talos.ApplyResult{}, err
+	}
+
+	n.RevertConfig = n.Active
+	n.Active = bytes.Clone(cfg)
+	n.TriedConfig = bytes.Clone(cfg)
+	n.TryDeadline = c.f.now().Add(timeout)
+
+	return talos.ApplyResult{Mode: "TRY"}, nil
 }
 
 func (c *client) Reboot(ctx context.Context, node string) error {
@@ -483,7 +615,7 @@ func (c *client) EtcdHealthy(ctx context.Context, node string) (bool, error) {
 		return false, fmt.Errorf("node %s: etcd is not running on a worker", node)
 	}
 
-	return n.EtcdHealthy, nil
+	return n.EtcdHealthy && !n.EtcdAlarm, nil
 }
 
 func (c *client) Close() error {
@@ -507,7 +639,9 @@ func (c *client) Close() error {
 
 func cloneNode(n Node) Node {
 	n.Active = bytes.Clone(n.Active)
-	n.Staged = bytes.Clone(n.Staged)
+	n.Persisted = bytes.Clone(n.Persisted)
+	n.TriedConfig = bytes.Clone(n.TriedConfig)
+	n.RevertConfig = bytes.Clone(n.RevertConfig)
 	n.Health.UnhealthyServices = slices.Clone(n.Health.UnhealthyServices)
 	n.DryRunResult.Warnings = slices.Clone(n.DryRunResult.Warnings)
 

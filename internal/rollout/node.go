@@ -38,7 +38,7 @@ func (d *decider) advance(n *v1alpha1.NodeStatus) bool {
 // without actions and should be evaluated again.
 func (d *decider) step(n *v1alpha1.NodeStatus) bool {
 	switch n.Phase {
-	case v1alpha1.NodePending:
+	case v1alpha1.NodePending, v1alpha1.NodeOutOfSync:
 		d.setPhase(n, v1alpha1.NodePreflight)
 		return true
 	case v1alpha1.NodePreflight, v1alpha1.NodeAwaitingApproval, v1alpha1.NodePaused:
@@ -47,11 +47,13 @@ func (d *decider) step(n *v1alpha1.NodeStatus) bool {
 		return d.preflight(n)
 	case v1alpha1.NodeApplying:
 		return d.applying(n)
+	case v1alpha1.NodeCommitting:
+		return d.committing(n)
 	case v1alpha1.NodeDraining:
 		return d.draining(n)
-	case v1alpha1.NodeStaging, v1alpha1.NodeRebooting:
-		// Decide never persists Staging. Should it appear, a reboot may have
-		// been requested, so it is treated as Rebooting and never re-issued.
+	case v1alpha1.NodeStaging:
+		return d.staging(n)
+	case v1alpha1.NodeRebooting:
 		return d.rebooting(n)
 	case v1alpha1.NodeRecovering:
 		return d.recovering(n)
@@ -68,18 +70,29 @@ func (d *decider) step(n *v1alpha1.NodeStatus) bool {
 	}
 }
 
+// preflight validates the configuration on the node with a dry run before any
+// gate, so an invalid configuration never drains a node or asks for an
+// approval. Then it checks the gates of the path the change needs.
 func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	obs, ok := d.reachable(n)
 	if !ok {
 		return d.waitPreflight(n, "waiting for the Talos API to answer")
 	}
-	if obs.InSync {
+	d.updateDiff(n, obs)
+	if obs.InSync && obs.PersistedInSync {
 		// Applied by someone else, such as an operator rebooting a single
 		// control plane by hand. It is verified like any other node.
 		d.toVerifying(n)
 		return true
 	}
-	d.updateRebootInfo(n, obs)
+	if obs.InSync {
+		// Active but not persisted: a try this controller lost track of, or
+		// one someone else issued. Committing it is what a try is for.
+		return d.toCommitting(n)
+	}
+	if done := d.dryRun(n); !done {
+		return false
+	}
 	if obs.NeedsReboot {
 		g := d.rebootGates(n, obs)
 		switch g.kind {
@@ -102,18 +115,45 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	return d.toApplying(n)
 }
 
+// dryRun asks the node to validate the configuration against its own state.
+// It reports true once the node accepted it. A rejection pauses the node: the
+// configuration in Git is wrong for this node, and only a new revision or a
+// resume after a fix should retry it.
+func (d *decider) dryRun(n *v1alpha1.NodeStatus) bool {
+	last := n.LastAction
+	if last == nil || last.Type != string(ActionDryRun) {
+		d.issue(n, ActionDryRun)
+		d.setPhase(n, v1alpha1.NodePreflight)
+		d.setMessage(n, "validating the configuration on the node")
+		d.requeue = requeueFast
+		return false
+	}
+	if last.Acknowledged {
+		return true
+	}
+	if last.Error != "" {
+		d.pause(n, ReasonDryRunRejected, "the node rejected the configuration: "+last.Error)
+		return false
+	}
+	// Not recorded yet: the controller is still running it, or died before it
+	// did. A dry run changes nothing, so it is simply issued again.
+	if d.since(&last.IssuedAt) >= applyRetryDelay {
+		if last.Attempt >= maxApplyAttempts {
+			d.fail(n, fmt.Sprintf("the dry run got no answer after %d attempts", last.Attempt))
+			return false
+		}
+		d.issue(n, ActionDryRun)
+	}
+	d.setPhase(n, v1alpha1.NodePreflight)
+	d.setMessage(n, "validating the configuration on the node")
+	d.requeue = requeueFast
+	return false
+}
+
 func (d *decider) waitPreflight(n *v1alpha1.NodeStatus, msg string) bool {
 	d.setPhase(n, v1alpha1.NodePreflight)
 	d.setMessage(n, msg)
 	d.requeue = requeueSlow
-	return false
-}
-
-func (d *decider) toApplying(n *v1alpha1.NodeStatus) bool {
-	d.setPhase(n, v1alpha1.NodeApplying)
-	d.setMessage(n, "applying the configuration without a reboot")
-	d.issue(n, ActionApplyNoReboot)
-	d.requeue = requeueFast
 	return false
 }
 
@@ -125,49 +165,108 @@ func (d *decider) issue(n *v1alpha1.NodeStatus, t ActionType) {
 		attempt = n.LastAction.Attempt + 1
 	}
 	n.LastAction = &v1alpha1.NodeAction{Type: string(t), Attempt: attempt, IssuedAt: *d.nowPtr()}
-	if t == ActionReboot {
-		d.action(ActionApplyStaged, n.Name)
+	a := Action{Type: t, Node: n.Name}
+	switch t {
+	case ActionApplyTry:
+		a.TryTimeout = d.t.tryTimeout
+	case ActionReboot:
+		n.RebootCount++
 	}
-	d.action(t, n.Name)
+	d.actions = append(d.actions, a)
 }
 
-// applying waits for a live apply to take effect. A live apply is idempotent,
-// so when the node is not in sync it is issued again: the earlier attempt
-// failed, or the process stopped between persisting the intent and running it.
+// retry re-issues an idempotent action whose last attempt failed or was never
+// recorded, after a delay and up to a cap. It reports true when it failed the node.
+func (d *decider) retry(n *v1alpha1.NodeStatus, t ActionType, what string) bool {
+	last := n.LastAction
+	if last == nil || last.Type != string(t) {
+		d.issue(n, t)
+		d.setMessage(n, what)
+		d.requeue = requeueFast
+		return false
+	}
+	if last.Acknowledged && last.Error == "" && d.since(&last.IssuedAt) < d.t.healthTimeout {
+		// Accepted, not yet in effect: wait for the observation to catch up.
+		d.setMessage(n, "waiting for the "+what+" to take effect")
+		d.requeue = requeueFast
+		return false
+	}
+	if d.since(&last.IssuedAt) < applyRetryDelay {
+		d.setMessage(n, what)
+		d.requeue = requeueFast
+		return false
+	}
+	if last.Attempt >= maxApplyAttempts {
+		msg := fmt.Sprintf("%s did not take effect after %d attempts", what, last.Attempt)
+		if last.Error != "" {
+			msg += ": " + last.Error
+		}
+		return d.fail(n, msg)
+	}
+	d.issue(n, t)
+	d.setMessage(n, fmt.Sprintf("%s, attempt %d of %d", what, n.LastAction.Attempt, maxApplyAttempts))
+	d.requeue = requeueFast
+	return false
+}
+
+// toApplying starts a try: the configuration becomes active on the node but not
+// persisted, and the node reverts it by itself after the try timeout unless the
+// controller commits it after verification.
+func (d *decider) toApplying(n *v1alpha1.NodeStatus) bool {
+	d.setPhase(n, v1alpha1.NodeApplying)
+	d.setMessage(n, "trying the configuration")
+	d.issue(n, ActionApplyTry)
+	d.requeue = requeueFast
+	return false
+}
+
+// applying waits for the tried configuration to be active. While the active
+// configuration differs from the desired one no try is in effect, so issuing
+// it again is safe: the earlier attempt failed, reverted, or never ran.
 func (d *decider) applying(n *v1alpha1.NodeStatus) bool {
 	obs, ok := d.reachable(n)
 	if ok && obs.InSync {
-		n.AppliedDigest = n.DesiredDigest
 		d.toVerifying(n)
 		return true
 	}
 	if d.since(n.PhaseStartTime) >= d.t.healthTimeout {
-		return d.fail(n, fmt.Sprintf("configuration not active %s after the live apply", d.t.healthTimeout))
+		return d.fail(n, fmt.Sprintf("configuration not active %s after the try", d.t.healthTimeout))
 	}
-	last := n.LastAction
-	if last == nil || last.Type != string(ActionApplyNoReboot) {
-		// Status from before LastAction existed, or a lost record: issue afresh.
-		d.issue(n, ActionApplyNoReboot)
-		d.setMessage(n, "applying the configuration without a reboot")
+	if !ok {
+		d.setMessage(n, "trying the configuration; waiting for the Talos API to answer")
 		d.requeue = requeueFast
 		return false
 	}
-	if ok && d.since(&last.IssuedAt) >= applyRetryDelay {
-		if last.Attempt >= maxApplyAttempts {
-			msg := fmt.Sprintf("configuration not active after %d live apply attempts", last.Attempt)
-			if last.Error != "" {
-				msg += ": " + last.Error
-			}
-			return d.fail(n, msg)
-		}
-		d.issue(n, ActionApplyNoReboot)
-		d.setMessage(n, fmt.Sprintf("applying again, attempt %d of %d", last.Attempt+1, maxApplyAttempts))
-		d.requeue = requeueFast
-		return false
-	}
-	d.setMessage(n, "waiting for the applied configuration to become active")
+	return d.retry(n, ActionApplyTry, "try")
+}
+
+func (d *decider) toCommitting(n *v1alpha1.NodeStatus) bool {
+	d.setPhase(n, v1alpha1.NodeCommitting)
+	d.setMessage(n, "committing the tried configuration")
+	d.issue(n, ActionCommit)
 	d.requeue = requeueFast
 	return false
+}
+
+// committing persists the tried configuration. The node must still run it:
+// if it reverted, the verified configuration is gone and committing would
+// persist something that was never verified on this node.
+func (d *decider) committing(n *v1alpha1.NodeStatus) bool {
+	obs, ok := d.reachable(n)
+	switch {
+	case ok && obs.InSync && obs.PersistedInSync:
+		n.AppliedDigest = n.DesiredDigest
+		return d.complete(n)
+	case ok && !obs.InSync:
+		return d.fail(n, "node reverted the tried configuration before it was committed; the try timer expired or the node rebooted")
+	case d.since(n.PhaseStartTime) >= d.t.healthTimeout:
+		return d.fail(n, fmt.Sprintf("commit did not persist within %s", d.t.healthTimeout))
+	case !ok:
+		d.setMessage(n, "committing; waiting for the Talos API to answer")
+		d.requeue = requeueFast
+		return false
+	}
+	return d.retry(n, ActionCommit, "commit")
 }
 
 func (d *decider) toDraining(n *v1alpha1.NodeStatus, obs Observation) bool {
@@ -185,7 +284,7 @@ func (d *decider) toDraining(n *v1alpha1.NodeStatus, obs Observation) bool {
 }
 
 // draining drains the node, then checks every reboot gate again before
-// staging and rebooting, since time has passed since Preflight.
+// staging, since time has passed since Preflight.
 func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	obs, seen := d.in.Nodes[n.Name]
 	timedOut := d.since(n.PhaseStartTime) >= d.t.drainTimeout
@@ -251,21 +350,61 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	case gateWait:
 		return waitDrained(g.msg)
 	}
+	d.setPhase(n, v1alpha1.NodeStaging)
+	d.setMessage(n, "staging the configuration for the next boot")
+	d.issue(n, ActionApplyStaged)
+	d.requeue = requeueFast
+	return false
+}
+
+// staging waits until the node's persisted configuration is the desired one,
+// then records the boot ID and reboots. Reading the persisted slot is what
+// proves the stage landed, so a reboot never runs on an unstaged node.
+func (d *decider) staging(n *v1alpha1.NodeStatus) bool {
+	obs, ok := d.reachable(n)
+	timedOut := d.since(n.PhaseStartTime) >= d.t.healthTimeout
+	switch {
+	case ok && obs.PersistedInSync:
+	case timedOut:
+		return d.fail(n, fmt.Sprintf("staged configuration not persisted within %s", d.t.healthTimeout))
+	case !ok:
+		d.setMessage(n, "staging; waiting for the Talos API to answer")
+		d.requeue = requeueFast
+		return false
+	default:
+		return d.retry(n, ActionApplyStaged, "stage")
+	}
+	if !obs.Unschedulable {
+		// Uncordoned meanwhile: pods may have landed on it again.
+		d.event(true, ReasonNodeDraining, fmt.Sprintf("node %s was uncordoned while staged; draining it again", n.Name))
+		return d.toDraining(n, obs)
+	}
+	g := d.rebootGates(n, obs)
+	switch g.kind {
+	case gateApproval:
+		return d.awaitApproval(n)
+	case gatePause:
+		return d.pause(n, g.reason, g.msg)
+	case gateLease:
+		d.action(ActionAcquireLease, "")
+		d.setMessage(n, "staged; "+g.msg)
+		d.requeue = requeueSlow
+		return false
+	case gateWait:
+		d.setMessage(n, "staged; "+g.msg)
+		d.requeue = requeueSlow
+		return false
+	}
 	if obs.BootID == "" {
 		// Without the boot ID the controller cannot tell that the node rebooted.
-		return waitDrained("waiting for the node's boot ID before rebooting")
+		d.setMessage(n, "staged; waiting for the node's boot ID before rebooting")
+		d.requeue = requeueSlow
+		return false
 	}
-
-	// Staging: record the boot ID, then stage and reboot in one decision. The
-	// status, including the intent in LastAction, is persisted before the
-	// actions run; rebooting decides from observation whether they happened.
 	n.BootID = obs.BootID
-	// A node back here from an unacknowledged reboot carries that attempt.
-	last := n.LastAction
 	d.setPhase(n, v1alpha1.NodeRebooting)
-	n.LastAction = last
 	d.issue(n, ActionReboot)
-	d.event(false, ReasonNodeRebooting, fmt.Sprintf("staged the configuration on node %s and rebooted it", n.Name))
+	d.event(false, ReasonNodeRebooting, fmt.Sprintf("rebooting node %s into the staged configuration", n.Name))
 	d.setMessage(n, "rebooting")
 	d.requeue = requeueFast
 	return false
@@ -285,18 +424,15 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 		// Back through Draining rather than rebooting from here: the drain,
 		// volume detachment, approval, lease, budget, etcd quorum and controller
 		// node checks may all have changed since the first reboot passed them.
-		// The record of the first attempt is kept, so the attempt cap holds.
-		last := n.LastAction
 		d.event(true, ReasonRebootReissued, fmt.Sprintf(
 			"node %s still runs its pre-reboot boot and Talos never accepted the reboot; draining and checking every gate before rebooting again", n.Name))
 		d.toDraining(n, obs)
-		n.LastAction = last
 		d.setMessage(n, "the reboot never reached the node; draining and checking every gate before rebooting again")
 		return false
 	}
 	if d.since(n.PhaseStartTime) >= d.t.rebootTimeout {
 		if ok && obs.BootID == n.BootID {
-			return d.fail(n, fmt.Sprintf("node did not reboot within %s: boot ID unchanged, so the staged apply or the reboot failed",
+			return d.fail(n, fmt.Sprintf("node did not reboot within %s: boot ID unchanged, so the reboot failed",
 				d.t.rebootTimeout))
 		}
 		return d.fail(n, fmt.Sprintf("node did not come back within %s after the reboot", d.t.rebootTimeout))
@@ -306,14 +442,14 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 	return false
 }
 
-// mayReissueReboot allows a second stage-and-reboot only when every signal says
-// the first one never reached the node: Talos did not acknowledge it, the node
-// still runs the boot recorded before it, it is running and healthy rather than
-// shutting down, and long enough has passed for a reboot in flight to have shown.
-// A reboot Talos acknowledged is never issued again.
+// mayReissueReboot allows a second reboot only when every signal says the
+// first never reached the node: Talos did not acknowledge it, the node still
+// runs the boot recorded before it, it is running and healthy rather than
+// shutting down, and long enough has passed for a reboot in flight to have
+// shown. A reboot Talos acknowledged is never issued again.
 func (d *decider) mayReissueReboot(n *v1alpha1.NodeStatus, obs Observation, reachable bool) bool {
 	last := n.LastAction
-	if last == nil || last.Type != string(ActionReboot) || last.Acknowledged || last.Attempt >= maxRebootAttempts {
+	if last == nil || last.Type != string(ActionReboot) || last.Acknowledged || n.RebootCount >= maxRebootAttempts {
 		return false
 	}
 	if !reachable || !obs.TalosHealthy || obs.BootID == "" || obs.BootID != n.BootID {
@@ -326,7 +462,6 @@ func (d *decider) mayReissueReboot(n *v1alpha1.NodeStatus, obs Observation, reac
 func (d *decider) recovering(n *v1alpha1.NodeStatus) bool {
 	obs, ok := d.reachable(n)
 	if ok && obs.InSync && obs.TalosHealthy && obs.KubeReady {
-		n.AppliedDigest = n.DesiredDigest
 		d.toVerifying(n)
 		return true
 	}
@@ -356,10 +491,16 @@ func (d *decider) toVerifying(n *v1alpha1.NodeStatus) {
 	d.setMessage(n, "verifying health")
 }
 
-// verifying holds the node healthy for the stabilisation period. A node that
-// needed a reboot uses the reboot period, however it got here.
+// verifying holds the node healthy for the stabilisation period, then commits
+// the configuration if it is not persisted yet. A node that needed a reboot
+// uses the reboot period, however it got here.
 func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 	obs, seen := d.in.Nodes[n.Name]
+	if seen && obs.TalosReachable && !obs.InSync && !n.RebootRequired {
+		// The active configuration is gone: the node reverted its try. Waiting
+		// would only let the health timeout say the same thing later.
+		return d.fail(n, "node reverted the tried configuration during verification; the try timer expired or the node rebooted")
+	}
 	why := d.unhealthy(n, obs, seen)
 	if why != "" {
 		d.recordHealth(metav1.ConditionFalse, "NodeUnhealthy", n.Name+": "+why)
@@ -379,12 +520,16 @@ func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 	if n.RebootRequired {
 		period = d.t.rebootStabilize
 	}
-	if d.since(n.HealthySince) >= period {
-		return d.complete(n)
+	if d.since(n.HealthySince) < period {
+		d.setMessage(n, fmt.Sprintf("healthy, stabilising for %s", period))
+		d.requeue = requeueSlow
+		return false
 	}
-	d.setMessage(n, fmt.Sprintf("healthy, stabilising for %s", period))
-	d.requeue = requeueSlow
-	return false
+	if !obs.PersistedInSync {
+		return d.toCommitting(n)
+	}
+	n.AppliedDigest = n.DesiredDigest
+	return d.complete(n)
 }
 
 func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) string {
@@ -401,6 +546,8 @@ func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) 
 		return "health checks failing: " + d.in.Cluster.ChecksMessage
 	case isControlPlane(n, obs) && !obs.EtcdHealthy:
 		return "etcd member not healthy"
+	case isControlPlane(n, obs) && !obs.APIServerReady:
+		return "kube-apiserver not ready on the node"
 	}
 	return ""
 }
@@ -410,7 +557,11 @@ func (d *decider) complete(n *v1alpha1.NodeStatus) bool {
 	n.AppliedDigest = n.DesiredDigest
 	n.RebootRequired = false
 	n.RebootPaths = nil
+	n.Changes = nil
+	n.ChangeCount = 0
+	n.PersistedInSync = true
 	n.BootID = ""
+	n.RebootCount = 0
 	n.Message = ""
 	d.event(false, ReasonNodeCompleted, fmt.Sprintf("node %s runs the configuration of revision %s", n.Name, d.st.Rollout.Revision))
 	if n.CordonedByController {
@@ -451,9 +602,13 @@ func (d *decider) awaitApproval(n *v1alpha1.NodeStatus) bool {
 
 func (d *decider) pause(n *v1alpha1.NodeStatus, reason, msg string) bool {
 	msg = truncate(msg)
+	// The phase change must not drop LastAction: a rejected dry run is what
+	// the pause reports, and clearing it would run the dry run again.
+	last := n.LastAction
 	if d.setPhase(n, v1alpha1.NodePaused) || n.Message != msg {
 		d.event(true, reason, n.Name+": "+msg)
 	}
+	n.LastAction = last
 	n.Message = msg
 	d.stall = &stall{reason: reason, message: n.Name + ": " + msg}
 	d.requeue = 0
@@ -531,7 +686,8 @@ func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 }
 
 // commonGates are the preflight checks of every path. It returns why the node
-// must wait, or "".
+// must wait, or "". EtcdMembers and EtcdHealthyMembers count voting members
+// only; the controller leaves learners out.
 func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptive bool) string {
 	c := d.in.Cluster
 	if !c.ChecksPassing {
@@ -579,9 +735,9 @@ func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptiv
 		}
 		return ""
 	}
-	// Only a healthy member's absence costs a healthy vote.
+	// Only a healthy voting member's absence costs a vote.
 	remaining := h
-	if obs.EtcdHealthy {
+	if obs.EtcdHealthy && !obs.EtcdLearner {
 		remaining--
 	}
 	if remaining < quorum {

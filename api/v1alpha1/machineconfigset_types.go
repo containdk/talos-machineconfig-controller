@@ -328,6 +328,11 @@ type NodeStatus struct {
 	// +optional
 	LastAction *NodeAction `json:"lastAction,omitempty"`
 
+	// RebootCount is how many reboots this rollout has issued for the node. The
+	// controller issues at most two without an operator's resume.
+	// +optional
+	RebootCount int32 `json:"rebootCount,omitempty"`
+
 	// PhaseStartTime is when the node entered its current phase. Timeouts and
 	// stabilisation periods count from it.
 	// +optional

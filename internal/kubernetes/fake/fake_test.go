@@ -84,6 +84,47 @@ func TestClusterDrain(t *testing.T) {
 	assert.Equal(t, c.CallCount(MethodDrainStep), 3)
 }
 
+func TestClusterAPIServerReady(t *testing.T) {
+	ctx := context.Background()
+	c := NewCluster()
+	c.SetNode("cp", kubernetes.NodeState{Ready: true})
+	boom := errors.New("boom")
+
+	tests := []struct {
+		name    string
+		setup   func()
+		node    string
+		want    bool
+		wantErr error
+	}{
+		{name: "unset node is not ready", node: "cp", want: false},
+		{name: "set ready", setup: func() { c.SetAPIServerReady("cp", true) }, node: "cp", want: true},
+		{name: "other node stays unset", node: "worker", want: false},
+		{name: "set not ready", setup: func() { c.SetAPIServerReady("cp", false) }, node: "cp", want: false},
+		{name: "injected error", setup: func() { c.SetError(MethodAPIServerReady, boom) }, node: "cp", wantErr: boom},
+		{name: "error cleared", setup: func() { c.SetError(MethodAPIServerReady, nil); c.SetAPIServerReady("cp", true) }, node: "cp", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.setup != nil {
+				tt.setup()
+			}
+			got, err := c.APIServerReady(ctx, tt.node)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				assert.False(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, got, tt.want)
+		})
+	}
+
+	assert.Equal(t, c.CallCount(MethodAPIServerReady), len(tests))
+	assert.Equal(t, c.Calls()[len(tests)-1], Call{Method: MethodAPIServerReady, Node: "cp"})
+	assert.Equal(t, c.CallCount(MethodNode), 0)
+}
+
 func TestClusterErrorsAndChecks(t *testing.T) {
 	ctx := context.Background()
 	c := NewCluster()

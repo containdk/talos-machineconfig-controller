@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/cosi-project/runtime/pkg/state"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -35,7 +36,7 @@ func wrapError(node, op string, err error) error {
 		return nil
 	}
 
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrNotPersisted) {
 		return fmt.Errorf("node %s: %s: %w", node, op, err)
 	}
 
@@ -48,6 +49,35 @@ func wrapError(node, op string, err error) error {
 	}
 
 	return fmt.Errorf("node %s: %s: %s", node, op, sanitize(err.Error()))
+}
+
+// wrapApplyError is wrapError for an apply, where Talos answers
+// InvalidArgument when it cannot parse or validate the configuration. Only
+// an apply gets ErrRejected: the same code from another call is not a
+// verdict on the configuration.
+func wrapApplyError(node, op string, err error) error {
+	err = wrapError(node, op, err)
+	if err == nil {
+		return nil
+	}
+
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Code == codes.InvalidArgument {
+		return fmt.Errorf("%w: %w", ErrRejected, err)
+	}
+
+	return err
+}
+
+// notPersisted maps a COSI not-found to ErrNotPersisted. Talos keeps the
+// persistent MachineConfig only once a configuration has been applied, so
+// a node in maintenance mode has none.
+func notPersisted(err error) error {
+	if state.IsNotFoundError(err) {
+		return ErrNotPersisted
+	}
+
+	return err
 }
 
 func isUnreachable(err error) bool {

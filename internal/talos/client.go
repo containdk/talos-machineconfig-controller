@@ -13,6 +13,7 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/safe"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	machineapi "github.com/siderolabs/talos/pkg/machinery/api/machine"
 	talosclient "github.com/siderolabs/talos/pkg/machinery/client"
@@ -179,6 +180,10 @@ func (c *client) conn(ctx context.Context, node string) (*talosclient.Client, er
 }
 
 func (c *client) call(ctx context.Context, node, op string, fn func(context.Context, *talosclient.Client) error) error {
+	return c.callWith(ctx, node, op, wrapError, fn)
+}
+
+func (c *client) callWith(ctx context.Context, node, op string, wrap func(node, op string, err error) error, fn func(context.Context, *talosclient.Client) error) error {
 	tc, err := c.conn(ctx, node)
 	if err != nil {
 		return err
@@ -192,7 +197,7 @@ func (c *client) call(ctx context.Context, node, op string, fn func(context.Cont
 	}
 
 	if err := fn(ctx, tc); err != nil {
-		return wrapError(node, op, err)
+		return wrap(node, op, err)
 	}
 
 	return nil
@@ -203,11 +208,27 @@ func (c *client) call(ctx context.Context, node, op string, fn func(context.Cont
 // the submitted bytes, and serves those bytes back, so they equal what was
 // applied rather than a re-encoding.
 func (c *client) MachineConfig(ctx context.Context, node string) ([]byte, error) {
+	return c.readConfig(ctx, node, "read machine config", configres.ActiveID)
+}
+
+// PersistedConfig returns the bytes of the persistent MachineConfig
+// resource, encoded as MachineConfig returns the active one: the bytes
+// submitted by the apply that persisted it. A node without one, which is a
+// node in maintenance mode, yields ErrNotPersisted.
+func (c *client) PersistedConfig(ctx context.Context, node string) ([]byte, error) {
+	return c.readConfig(ctx, node, "read persisted machine config", configres.PersistentID)
+}
+
+func (c *client) readConfig(ctx context.Context, node, op string, id string) ([]byte, error) {
 	var out []byte
 
-	err := c.call(ctx, node, "read machine config", func(ctx context.Context, tc *talosclient.Client) error {
-		mc, err := safe.StateGetByID[*configres.MachineConfig](ctx, tc.COSI, configres.ActiveID)
+	err := c.call(ctx, node, op, func(ctx context.Context, tc *talosclient.Client) error {
+		mc, err := safe.StateGetByID[*configres.MachineConfig](ctx, tc.COSI, id)
 		if err != nil {
+			if id == configres.PersistentID {
+				return notPersisted(err)
+			}
+
 			return err
 		}
 
@@ -238,14 +259,37 @@ func (c *client) Apply(ctx context.Context, node string, cfg []byte, mode ApplyM
 		return ApplyResult{}, fmt.Errorf("unsupported apply mode %q", mode)
 	}
 
+	return c.apply(ctx, node, &machineapi.ApplyConfigurationRequest{
+		Data:   cfg,
+		Mode:   apiMode,
+		DryRun: dryRun,
+	})
+}
+
+// ApplyTry activates cfg in TRY mode. Talos arms a timer that restores the
+// configuration active at this call, then activates cfg without persisting
+// it. Any later apply other than TRY, dry runs excepted, disarms the timer,
+// so a Staged apply during a try leaves the tried configuration active
+// until the next reboot.
+func (c *client) ApplyTry(ctx context.Context, node string, cfg []byte, timeout time.Duration) (ApplyResult, error) {
+	if timeout <= 0 {
+		return ApplyResult{}, fmt.Errorf("try timeout must be positive, got %s", timeout)
+	}
+
+	return c.apply(ctx, node, &machineapi.ApplyConfigurationRequest{
+		Data:           cfg,
+		Mode:           machineapi.ApplyConfigurationRequest_TRY,
+		TryModeTimeout: durationpb.New(timeout),
+	})
+}
+
+// apply sends the request and maps the answer. The request is never logged
+// or quoted in an error: it carries the configuration.
+func (c *client) apply(ctx context.Context, node string, req *machineapi.ApplyConfigurationRequest) (ApplyResult, error) {
 	var res ApplyResult
 
-	err := c.call(ctx, node, "apply configuration", func(ctx context.Context, tc *talosclient.Client) error {
-		resp, err := tc.ApplyConfiguration(ctx, &machineapi.ApplyConfigurationRequest{
-			Data:   cfg,
-			Mode:   apiMode,
-			DryRun: dryRun,
-		})
+	err := c.callWith(ctx, node, "apply configuration", wrapApplyError, func(ctx context.Context, tc *talosclient.Client) error {
+		resp, err := tc.ApplyConfiguration(ctx, req)
 		if err != nil {
 			return err
 		}
@@ -395,8 +439,10 @@ func (c *client) EtcdMembers(ctx context.Context, node string) ([]EtcdMember, er
 	return members, err
 }
 
-// EtcdHealthy is true when the member answers EtcdStatus and reports no
-// errors, the column talosctl etcd status prints. An error from the call
+// EtcdHealthy is true when the member answers EtcdStatus with no errors,
+// the column talosctl etcd status prints, and no etcd alarm names it. An
+// alarm such as NOSPACE leaves the member answering while it refuses
+// writes, so the status alone would pass it. An error from either call
 // returns false with the error.
 func (c *client) EtcdHealthy(ctx context.Context, node string) (bool, error) {
 	healthy := false
@@ -412,12 +458,34 @@ func (c *client) EtcdHealthy(ctx context.Context, node string) (bool, error) {
 			return errors.New("empty etcd status response")
 		}
 
-		healthy = len(msgs[0].GetMemberStatus().GetErrors()) == 0
+		ms := msgs[0].GetMemberStatus()
+		if len(ms.GetErrors()) > 0 {
+			return nil
+		}
+
+		alarms, err := tc.EtcdAlarmList(ctx)
+		if err != nil {
+			return err
+		}
+
+		healthy = !memberAlarmed(alarms.GetMessages(), ms.GetMemberId())
 
 		return nil
 	})
 
 	return healthy, err
+}
+
+func memberAlarmed(alarms []*machineapi.EtcdAlarm, memberID uint64) bool {
+	for _, a := range alarms {
+		for _, ma := range a.GetMemberAlarms() {
+			if ma.GetMemberId() == memberID {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // Close closes every node connection. Further calls fail.
