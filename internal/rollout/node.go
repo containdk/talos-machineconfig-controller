@@ -41,7 +41,17 @@ func (d *decider) step(n *v1alpha1.NodeStatus) bool {
 	case v1alpha1.NodePending, v1alpha1.NodeOutOfSync:
 		d.setPhase(n, v1alpha1.NodePreflight)
 		return true
-	case v1alpha1.NodePreflight, v1alpha1.NodeAwaitingApproval, v1alpha1.NodePaused:
+	case v1alpha1.NodePaused:
+		if la := n.LastAction; la != nil && la.Rejected {
+			// The node refused the bytes. Nothing but a new revision or a
+			// resume can change that, so the pause is latched rather than
+			// re-evaluated like the other pauses.
+			d.stall = &stall{reason: ReasonConfigRejected, message: n.Name + ": " + n.Message}
+			d.requeue = 0
+			return false
+		}
+		return d.preflight(n)
+	case v1alpha1.NodePreflight, v1alpha1.NodeAwaitingApproval:
 		// Approval and pauses are gates, re-evaluated every decision, so an
 		// approval or a fixed cause lets the node continue. Failed is not.
 		return d.preflight(n)
@@ -298,19 +308,36 @@ func (d *decider) toDraining(n *v1alpha1.NodeStatus, obs Observation) bool {
 	return false
 }
 
-// draining drains the node, then checks every reboot gate again before
-// staging, since time has passed since Preflight.
+// draining drains the node, then stages. Every eviction is a disruption, so
+// the reboot gates are checked before each drain step, not only before the
+// reboot: an approval withdrawn or a lease lost mid-drain stops the evictions.
 func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	obs, seen := d.in.Nodes[n.Name]
 	timedOut := d.since(n.PhaseStartTime) >= d.t.drainTimeout
-	switch {
-	case !seen:
+	hold := func(msg string) bool {
 		if timedOut {
-			return d.fail(n, fmt.Sprintf("drain did not finish within %s: node not observed", d.t.drainTimeout))
+			return d.fail(n, fmt.Sprintf("drain did not finish within %s: %s", d.t.drainTimeout, msg))
 		}
-		d.setMessage(n, "draining: node not observed")
-		d.requeue = requeueFast
+		d.setMessage(n, "draining held: "+msg)
+		d.requeue = requeueSlow
 		return false
+	}
+	if !seen || !obs.TalosReachable {
+		return hold("waiting for the Talos API to answer")
+	}
+	g := d.rebootGates(n, obs)
+	switch g.kind {
+	case gateApproval:
+		return d.awaitApproval(n)
+	case gatePause:
+		return d.pause(n, g.reason, g.msg)
+	case gateLease:
+		d.action(ActionAcquireLease, "")
+		return hold(g.msg)
+	case gateWait:
+		return hold(g.msg)
+	}
+	switch {
 	case !obs.Unschedulable:
 		// The cordon failed or someone uncordoned the node. Draining an
 		// uncordoned node lets evicted pods land on it again.
@@ -341,30 +368,6 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 		d.requeue = requeueFast
 		return false
 	}
-
-	waitDrained := func(msg string) bool {
-		if timedOut {
-			return d.fail(n, fmt.Sprintf("drained but not rebooted within the drain timeout %s: %s", d.t.drainTimeout, msg))
-		}
-		d.setMessage(n, "drained; "+msg)
-		d.requeue = requeueSlow
-		return false
-	}
-	if !obs.TalosReachable {
-		return waitDrained("waiting for the Talos API to answer")
-	}
-	g := d.rebootGates(n, obs)
-	switch g.kind {
-	case gateApproval:
-		return d.awaitApproval(n)
-	case gatePause:
-		return d.pause(n, g.reason, g.msg)
-	case gateLease:
-		d.action(ActionAcquireLease, "")
-		return waitDrained(g.msg)
-	case gateWait:
-		return waitDrained(g.msg)
-	}
 	d.setPhase(n, v1alpha1.NodeStaging)
 	d.setMessage(n, "staging the configuration for the next boot")
 	d.issue(n, ActionApplyStaged)
@@ -389,11 +392,7 @@ func (d *decider) staging(n *v1alpha1.NodeStatus) bool {
 	default:
 		return d.retry(n, ActionApplyStaged, "stage")
 	}
-	if !obs.Unschedulable {
-		// Uncordoned meanwhile: pods may have landed on it again.
-		d.event(true, ReasonNodeDraining, fmt.Sprintf("node %s was uncordoned while staged; draining it again", n.Name))
-		return d.toDraining(n, obs)
-	}
+	// The gates come before the cordon check: draining again evicts pods.
 	g := d.rebootGates(n, obs)
 	switch g.kind {
 	case gateApproval:
@@ -409,6 +408,11 @@ func (d *decider) staging(n *v1alpha1.NodeStatus) bool {
 		d.setMessage(n, "staged; "+g.msg)
 		d.requeue = requeueSlow
 		return false
+	}
+	if !obs.Unschedulable {
+		// Uncordoned meanwhile: pods may have landed on it again.
+		d.event(true, ReasonNodeDraining, fmt.Sprintf("node %s was uncordoned while staged; draining it again", n.Name))
+		return d.toDraining(n, obs)
 	}
 	if obs.BootID == "" {
 		// Without the boot ID the controller cannot tell that the node rebooted.

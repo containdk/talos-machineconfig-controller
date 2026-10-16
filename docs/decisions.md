@@ -200,6 +200,8 @@ A try is issued again only while the active configuration differs from the desir
 A commit and a stage are idempotent and follow the same rule, with the persisted slot as the evidence.
 A reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
 Even then the node goes back to Draining rather than rebooting directly, and only once the approval, lease, budget, etcd quorum and controller-node gates pass again, because the drain itself evicts pods; the same gates and the volume detachment are checked once more before the second reboot.
+The same holds for every drain step: the gates are checked before each eviction, so an approval withdrawn or a lease lost mid-drain stops the drain where it is, with the node still cordoned, and a staged node that was uncordoned is drained again only behind the gates.
+A pause for a rejected configuration is latched: the other pauses are gates re-evaluated every reconcile, but a rejection cannot clear itself, so the node stays paused until a resume or a new revision.
 An acknowledged reboot is never issued again.
 
 **Consequences.**
