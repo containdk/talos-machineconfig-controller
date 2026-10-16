@@ -484,12 +484,22 @@ func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptiv
 			len(others), budget, strings.Join(others, ", "))
 	}
 
-	if !isControlPlane(n, obs) {
+	member := isControlPlane(n, obs)
+	if !member && !disruptive {
 		return ""
 	}
 	m, h := c.EtcdMembers, c.EtcdHealthyMembers
 	if m == 0 {
 		return "waiting for etcd membership to be observed"
+	}
+	quorum := m/2 + 1
+	// Any disruption, even of a worker, waits for a cluster that has quorum:
+	// draining moves load onto a control plane that may not be able to take it.
+	if disruptive && h < quorum {
+		return fmt.Sprintf("waiting for etcd quorum: %d of %d members healthy, need %d", h, m, quorum)
+	}
+	if !member {
+		return ""
 	}
 	if !disruptive && m <= 2 {
 		// No margin exists with one or two members, but a live apply does not
@@ -500,8 +510,14 @@ func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptiv
 		}
 		return ""
 	}
-	if h-1 < m/2+1 {
-		return fmt.Sprintf("waiting for etcd quorum to survive this member: %d of %d healthy, need %d", h, m, m/2+2)
+	// Only a healthy member's absence costs a healthy vote.
+	remaining := h
+	if obs.EtcdHealthy {
+		remaining--
+	}
+	if remaining < quorum {
+		return fmt.Sprintf("waiting for etcd quorum to survive this member: %d of %d healthy, %d remain without it, need %d",
+			h, m, remaining, quorum)
 	}
 	return ""
 }
