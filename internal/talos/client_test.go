@@ -306,7 +306,8 @@ func TestNotPersisted(t *testing.T) {
 
 	assert.ErrorIs(t, notPersisted(notFoundErr{errors.New("resource doesn't exist")}), ErrNotPersisted)
 	assert.ErrorIs(t, notPersisted(fmt.Errorf("wrapped: %w", notFoundErr{errors.New("x")})), ErrNotPersisted)
-	assert.True(t, notPersisted(other) == other)
+	assert.ErrorIs(t, notPersisted(other), other)
+	assert.False(t, errors.Is(notPersisted(other), ErrNotPersisted))
 
 	err := wrapError("10.0.0.1", "read persisted machine config", ErrNotPersisted)
 	assert.ErrorIs(t, err, ErrNotPersisted)

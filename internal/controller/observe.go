@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/diff"
 	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
@@ -125,6 +126,24 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	o.InSync = res.InSync()
 	o.NeedsReboot = res.RequiresReboot()
 	o.RebootPaths = res.RebootPaths(maxRebootPaths)
+	o.Changes, o.ChangeCount = configChanges(res)
+
+	// The persisted slot is what the node boots with. It differs from the
+	// active one during a try and after a staged apply, and Decide reads it to
+	// tell those apart, so a node whose slot cannot be read is not acted on.
+	persisted, err := tcl.PersistedConfig(ctx, addr)
+	switch {
+	case errors.Is(err, talos.ErrNotPersisted):
+		o.PersistedInSync = false
+	case err != nil:
+		return o, addr, fmt.Sprintf("reading persisted machine configuration: %v", err), false
+	default:
+		pres, err := r.Compare(desired, persisted)
+		if err != nil {
+			return o, addr, fmt.Sprintf("comparing persisted machine configuration: %v", err), false
+		}
+		o.PersistedInSync = pres.InSync()
+	}
 
 	var notes []string
 	if o.BootID, err = tcl.BootID(ctx, addr); err != nil {
@@ -156,7 +175,31 @@ func (r *MachineConfigSetReconciler) observeKube(ctx context.Context, kc kuberne
 	}
 	o.KubeReady = st.Exists && st.Ready && len(st.Problems) == 0
 	o.Unschedulable = st.Unschedulable
+	if !o.EtcdMember {
+		return ""
+	}
+	// Node Ready only says the kubelet runs; a control plane is verified by its
+	// API server. Without the Kubernetes API it stays false.
+	ready, err := kc.APIServerReady(ctx, name)
+	if err != nil {
+		return fmt.Sprintf("kube-apiserver: %v", err)
+	}
+	o.APIServerReady = ready
 	return ""
+}
+
+// configChanges maps the comparison's changes to status, capped at
+// maxChanges. The count is the full number.
+func configChanges(res diff.Result) ([]v1alpha1.ConfigChange, int) {
+	count := len(res.Changes)
+	if count == 0 {
+		return nil, 0
+	}
+	out := make([]v1alpha1.ConfigChange, 0, min(count, maxChanges))
+	for _, c := range res.Changes[:min(count, maxChanges)] {
+		out = append(out, v1alpha1.ConfigChange{Path: c.Path, Class: string(c.Class)})
+	}
+	return out, count
 }
 
 func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1alpha1.MachineConfigSet, tc *v1alpha1.TalosCluster, ds *desiredState, obs *observation) rollout.ClusterObservation {
@@ -210,8 +253,10 @@ func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1
 	return c
 }
 
-// etcdCounts lists members from the first reachable control plane. A member
-// that is not a node of this set counts as unhealthy, since nothing observed it.
+// etcdCounts lists members from the first reachable control plane and counts
+// the voting ones. A learner does not vote, so it is left out of both counts
+// and marked on its node's observation. A member that is not a node of this
+// set counts as unhealthy, since nothing observed it.
 func (r *MachineConfigSetReconciler) etcdCounts(ctx context.Context, ds *desiredState, obs *observation) (int, int) {
 	for _, n := range ds.Nodes {
 		o, ok := obs.Nodes[n.Node.Name]
@@ -224,11 +269,16 @@ func (r *MachineConfigSetReconciler) etcdCounts(ctx context.Context, ds *desired
 		}
 		total, healthy := 0, 0
 		for _, m := range members {
+			mo, known := obs.Nodes[m.Hostname]
 			if m.Learner {
+				if known {
+					mo.EtcdLearner = true
+					obs.Nodes[m.Hostname] = mo
+				}
 				continue
 			}
 			total++
-			if mo, ok := obs.Nodes[m.Hostname]; ok && mo.TalosReachable && mo.EtcdHealthy {
+			if known && mo.TalosReachable && mo.EtcdHealthy {
 				healthy++
 			}
 		}

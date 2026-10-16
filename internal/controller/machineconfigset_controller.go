@@ -53,6 +53,8 @@ const (
 	// actionRetryInterval is the retry after a failed action.
 	actionRetryInterval = 15 * time.Second
 	maxRebootPaths      = 10
+	// maxChanges bounds status.nodes[].changes, as the CRD does.
+	maxChanges = 32
 )
 
 // Condition reasons set by the controller itself. Decide sets the rest.
@@ -284,6 +286,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Now:             r.Now(),
 		Policy:          set.Spec.Rollout,
 		Budget:          budget,
+		Mode:            set.Spec.Mode,
 		ApprovedDigest:  approved,
 		ResumeRequested: resume != "" && resume != set.Status.LastHandledResume,
 		Status:          withoutOwnConditions(set.Status),
@@ -350,7 +353,6 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 			}
 			return ctrl.Result{RequeueAfter: actionRetryInterval}, nil
 		}
-		// ApplyStaged is acknowledged together with the Reboot that follows it.
 		if tracked(a.Type) {
 			r.recordAction(ctx, set, a.Node, true, "")
 		}
@@ -558,7 +560,11 @@ func (r *MachineConfigSetReconciler) forgetSet(key types.NamespacedName) {
 
 // tracked reports whether an action is recorded in the node's LastAction.
 func tracked(t rollout.ActionType) bool {
-	return t == rollout.ActionApplyNoReboot || t == rollout.ActionReboot
+	switch t {
+	case rollout.ActionDryRun, rollout.ActionApplyTry, rollout.ActionCommit, rollout.ActionApplyStaged, rollout.ActionReboot:
+		return true
+	}
+	return false
 }
 
 // recordAction persists the outcome of the node's LastAction. It is best

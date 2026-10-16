@@ -122,8 +122,9 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 func (d *decider) dryRun(n *v1alpha1.NodeStatus) bool {
 	last := n.LastAction
 	if last == nil || last.Type != string(ActionDryRun) {
-		d.issue(n, ActionDryRun)
+		// The phase is set first: setPhase clears LastAction on a change.
 		d.setPhase(n, v1alpha1.NodePreflight)
+		d.issue(n, ActionDryRun)
 		d.setMessage(n, "validating the configuration on the node")
 		d.requeue = requeueFast
 		return false
@@ -142,6 +143,7 @@ func (d *decider) dryRun(n *v1alpha1.NodeStatus) bool {
 			d.fail(n, fmt.Sprintf("the dry run got no answer after %d attempts", last.Attempt))
 			return false
 		}
+		d.setPhase(n, v1alpha1.NodePreflight)
 		d.issue(n, ActionDryRun)
 	}
 	d.setPhase(n, v1alpha1.NodePreflight)
@@ -591,10 +593,16 @@ func (d *decider) uncordon(n *v1alpha1.NodeStatus) bool {
 
 func (d *decider) awaitApproval(n *v1alpha1.NodeStatus) bool {
 	digest := d.st.Rollout.Digest
+	// As in pause, the phase change keeps LastAction: the acknowledged dry run
+	// is what lets the node pass preflight once approved. Clearing it would
+	// run the dry run again every decision, each time flipping the node back
+	// to Preflight and raising this event anew.
+	last := n.LastAction
 	if d.setPhase(n, v1alpha1.NodeAwaitingApproval) {
 		d.event(false, ReasonApprovalRequired, fmt.Sprintf(
 			"approve rollout digest %s in spec.rollout.approvedReboot.digest to reboot node %s", digest, n.Name))
 	}
+	n.LastAction = last
 	d.setMessage(n, "the change needs a reboot; approve rollout digest "+digest)
 	d.requeue = 0
 	return false

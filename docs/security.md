@@ -35,12 +35,14 @@ Its custody, rotation and audit belong in a decision record in contain-iaas, und
 | Operation | Talos role |
 | :--- | :--- |
 | Read the active `MachineConfig` | `os:admin` |
+| Read the persisted `MachineConfig`, the slot the node boots with | `os:admin` |
 | Read machine status, boot ID, service health, etcd members | `os:reader` |
-| Apply configuration in `no-reboot` or `staged` mode | `os:admin` |
+| Dry run, try, or apply configuration in `no-reboot` or `staged` mode | `os:admin` |
 | Reboot | `os:admin` |
 
-Talos marks the `MachineConfig` resource as sensitive, so reading it needs `os:admin`, as `internal/app/resources/access.go` in Talos v1.14.1 shows.
-Drift detection reads it on every reconcile, so a separate `os:reader` credential would not remove the need for `os:admin`.
+Talos marks the `MachineConfig` resource type as sensitive, so reading it needs `os:admin`, as `internal/app/resources/access.go` in Talos v1.14.1 shows.
+The active and the persisted configuration are two IDs of that one type, so the persisted slot needs the same role.
+Drift detection reads both on every reconcile, so a separate `os:reader` credential would not remove the need for `os:admin`.
 The controller connects with one `talosconfig` per cluster and holds `os:admin` for every operation.
 
 ## 4. Kubernetes permissions

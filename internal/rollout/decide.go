@@ -3,6 +3,7 @@ package rollout
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -593,8 +594,18 @@ func (d *decider) updateDiff(n *v1alpha1.NodeStatus, obs Observation) {
 	if len(obs.Changes) > 0 {
 		n.Changes = slices.Clone(obs.Changes[:min(len(obs.Changes), maxChanges)])
 	}
-	n.ChangeCount = int32(max(obs.ChangeCount, len(obs.Changes)))
+	n.ChangeCount = clampInt32(max(obs.ChangeCount, len(obs.Changes)))
 	n.PersistedInSync = obs.PersistedInSync
+}
+
+func clampInt32(v int) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < 0 {
+		return 0
+	}
+	return int32(v)
 }
 
 func (d *decider) action(t ActionType, node string) {

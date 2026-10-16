@@ -132,20 +132,27 @@ A restarted controller continues from the snapshot and never from a newer revisi
 A missing snapshot stalls the rollout.
 How a Secret rotated during a rollout affects the pinned digests is open.
 
-## 9. Stage and reboot are one action pair
+## 9. The persisted slot is read before a reboot
+
+**Superseded text.**
+This entry first said that stage and reboot are one action pair: `Decide` emitted `ApplyStaged` immediately followed by `Reboot` in one decision, because Talos offered no cheap read of a staged configuration.
+That premise was wrong.
+Talos keeps the staged configuration in the `MachineConfig` resource with ID `persistent`, and the client reads it the same way it reads the active one.
 
 **Context.**
 The disruptive path stages the configuration and then reboots.
-Talos offers no cheap read of a staged configuration, so the controller cannot later tell whether a stage happened.
+A reboot issued on a node whose stage did not land boots the old configuration, and the rollout only learns that in `Recovering`.
 
 **Decision.**
-`rollout.Decide` always emits `ApplyStaged` immediately followed by `Reboot` in one decision.
-The reboot runs only if staging succeeded.
-The boot ID is recorded before the reboot, and `Decide` never emits a reboot twice for one node in one rollout.
+`ApplyStaged` and `Reboot` are separate actions in separate decisions.
+After the stage, `Decide` reads `PersistedInSync` from the observation and emits `Reboot` only once the persisted slot equals the desired configuration.
+A stage that did not land is issued again like any other idempotent action; a stage that never lands fails the node at the health timeout.
+The boot ID is recorded before the reboot, and `Decide` never emits a reboot twice for one node in one rollout unless the first provably never reached the node, see entry 12.
 
 **Consequences.**
-There is no persisted state between staging and rebooting that would need a staged-config read to verify.
-A failed stage leaves the node running its current configuration and pauses the rollout.
+`Staging` is a phase in status, with a verified exit.
+A reboot never runs on an unstaged node.
+Reading the persisted slot needs `os:admin`, like the active one.
 
 ## 10. Drain never forces and reports unmanaged pods as blocking
 
@@ -186,16 +193,95 @@ A crash between the two leaves a phase whose action never ran.
 
 **Decision.**
 Each node records its last Talos action in `status.nodes[].lastAction`: the type, the attempt, when it was issued, whether Talos acknowledged it, and any error.
+The types are `DryRun`, `ApplyTry`, `Commit`, `ApplyStaged` and `Reboot`.
 The node's own state decides what happened.
-A live apply is idempotent, so it is issued again while the node is not in sync, at most three times, 15 seconds apart.
-A stage and reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
+A dry run changes nothing, so one that got no answer is issued again, at most three times, 15 seconds apart; one the node rejected pauses the node, see entry 15.
+A try is issued again only while the active configuration differs from the desired one, which means no try is in effect; the same cap and delay apply.
+A commit and a stage are idempotent and follow the same rule, with the persisted slot as the evidence.
+A reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
 Even then the node goes back to Draining rather than rebooting directly, so the drain, volume detachment, approval, lease, budget, etcd quorum and controller-node checks all run again before the second reboot.
 An acknowledged reboot is never issued again.
 
 **Consequences.**
-An interrupted live apply recovers within seconds instead of failing at the health timeout.
+An interrupted dry run, try or commit recovers within seconds instead of failing at the health timeout.
 A double reboot would need every one of those signals to be wrong at once.
 A reboot Talos accepted but did not perform still fails at the reboot timeout, for an operator to look at.
+The error of a rejected dry run is the sanitised message from the node: the first line, with quoted spans removed, so it never carries a configuration value.
+
+## 13. Live changes are tried, verified, then committed
+
+**Context.**
+A `no-reboot` apply persists and activates in one step.
+A live change that breaks the node, say a network change that cuts it off from the API, survives a reboot, and the controller cannot reach the node to undo it.
+Talos has a `TRY` mode that activates a configuration without persisting it and reverts to the persisted one when a timer expires, unless another apply follows.
+
+**Decision.**
+A live change is applied in `TRY` mode with a timeout that covers the apply, the verification and the stabilisation period, with a margin.
+Once the node has been healthy for the stabilisation period, the same bytes are applied in `no-reboot` mode, which persists them and cancels the timer.
+The controller never issues a second try while the first may be active: Talos would take the tried configuration as the revert target.
+A try is only repeated while the active configuration differs from the desired one.
+Nor is a staged apply ever issued while a try may be active: in Talos v1.14.1 every apply other than a try or a dry run cancels the revert timer, so a staged apply during a try would leave the tried configuration active with no revert coming.
+The disruptive path never tries, and a node found with an active but unpersisted configuration is committed, not staged.
+
+**Consequences.**
+A node that loses its network under a tried change reverts on its own and comes back with its old configuration.
+A node that reverted before the commit fails the rollout with that message, rather than persisting something that was never verified.
+A commit that landed after the controller died is recognised through the persisted slot on the next reconcile, and the node completes without a second write.
+The try timeout is derived from the health timeout and the stabilisation period, so a policy with a long health timeout keeps a tried configuration longer.
+
+## 14. Sets start in DiffOnly
+
+**Context.**
+The first `MachineConfigSet` on a site meets nodes that bob installed from an ISO, with a configuration composed outside Git.
+If the tree in Git does not reproduce them, the first reconcile would start rewriting every node.
+
+**Decision.**
+`spec.mode` defaults to `DiffOnly`.
+In that mode the controller compares, reports each node's differing paths and their class in `status.nodes[].changes`, with `changeCount` and `persistedInSync`, and issues no Talos write.
+An operator switches the set to `Reconcile` once the changes are the ones expected.
+A set switched back to `DiffOnly` during a rollout pauses it.
+
+**Consequences.**
+The first run on a site proves that Git reproduces the nodes before anything is applied.
+Every new set needs one deliberate commit to start applying.
+`changes` lists paths and classes only, never values, and is capped at 32 entries; `changeCount` is the full number.
+
+## 15. A dry run precedes every change
+
+**Context.**
+Strict validation in the controller catches what the machinery can check without a node.
+The node checks more: its own hardware, its installed version, and the state a change starts from.
+A configuration that fails there would otherwise be found out by a try, or worse by a staged apply and a reboot.
+
+**Decision.**
+Every node passes a dry run in `Preflight` before any gate, approval or action.
+The dry run sends the resolved bytes with `dryRun` set, so nothing on the node changes.
+A rejection, which Talos answers as `InvalidArgument`, pauses the node with the reason `DryRunRejected` and the node's sanitised message; a new revision or a resume after a fix retries it.
+A dry run is only issued in `Preflight`, so it never runs while a try is active.
+
+**Consequences.**
+An invalid configuration never drains a node or asks for an approval.
+A reboot-requiring change is validated before the operator is asked to approve it.
+The dry run costs one request per node per rollout.
+
+## 16. etcd learners do not vote, alarms count as unhealthy, and a control plane is verified by its API server
+
+**Context.**
+Quorum is counted over voting members.
+A learner is listed as a member while it catches up, and counting it would overstate the margin a reboot has.
+An etcd member with an alarm raised, such as `NOSPACE`, answers but cannot take writes.
+A control plane whose kubelet is Ready may still run no API server.
+
+**Decision.**
+The member counts passed to `Decide` leave learners out, and a learner is marked on its node so its absence costs no vote.
+A member is healthy only when its status reports no errors and no alarm is raised for it.
+A control plane is verified only when a `kube-apiserver` pod on it is running and ready, read through the target cluster's Kubernetes API; without that API the check is false.
+Between nodes the rollout waits for `spec.rollout.cooldown`, one minute by default, after a node completes before the next one starts.
+
+**Consequences.**
+A cluster with a joining learner does not get a reboot approved on the strength of that learner.
+A control plane whose API server did not come back after a reboot fails the health gate rather than passing on node readiness.
+The cooldown gives the cluster time to settle between nodes, and a rollout of n nodes takes at least n minus one cooldowns.
 
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

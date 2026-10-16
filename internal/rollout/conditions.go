@@ -82,6 +82,10 @@ func (d *decider) setConditions() {
 	switch {
 	case len(nodes) == 0:
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, "NotRequired", "")
+	case r == nil || !active:
+		// A DiffOnly report: there is no rollout digest to approve yet.
+		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, ReasonDiffOnly,
+			"a reboot would need an approval once the set is in Reconcile mode")
 	case never:
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, ReasonRebootDisabled,
 			"approval has no effect while rebootPolicy is Never")
@@ -96,15 +100,16 @@ func (d *decider) setConditions() {
 	}
 }
 
-// rebootNodes lists the nodes of the active rollout that still need a reboot,
-// and the union of their reboot paths, at most maxRebootPaths.
+// rebootNodes lists the nodes of the active rollout, or the differing nodes
+// of a DiffOnly report, that need a reboot, and the union of their reboot
+// paths, at most maxRebootPaths.
 func (d *decider) rebootNodes() (nodes, paths []string) {
-	if !d.active() {
+	if !d.active() && len(d.diffOnlyNodes) == 0 {
 		return nil, nil
 	}
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
-		if d.terminal(n) || !n.RebootRequired {
+		if (d.terminal(n) && n.Phase != v1alpha1.NodeOutOfSync) || !n.RebootRequired {
 			continue
 		}
 		nodes = append(nodes, n.Name)

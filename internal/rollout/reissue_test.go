@@ -14,11 +14,16 @@ import (
 func rebootingInput(t *testing.T) Input {
 	t.Helper()
 	in := disruptiveInput()
-	d := decideTwice(t, in)
+	d := startNode(t, &in)
 	in.Status, in.Now = d.Status, in.Now.Add(5*time.Second)
 	obs(&in, "w1", func(o *Observation) { o.Unschedulable, o.DrainDone = true, true })
 	d = Decide(in)
-	require.Equal(t, d.Actions, acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")))
+	require.Equal(t, d.Actions, acts(act(ActionApplyStaged, "w1")))
+	in.Status, in.Now = d.Status, in.Now.Add(5*time.Second)
+	in.Nodes["w1"] = staged(in.Nodes["w1"])
+	d = Decide(in)
+	require.Equal(t, d.Actions, acts(act(ActionReboot, "w1")))
+	require.Equal(t, node(t, d, "w1").RebootCount, int32(1))
 	in.Status = d.Status
 	// The controller keeps drain results only while a node is Draining.
 	obs(&in, "w1", func(o *Observation) { o.DrainDone = false })
@@ -65,7 +70,7 @@ func TestRebootReissueConditions(t *testing.T) {
 			if tt.reissue {
 				assert.Equal(t, node(t, d, "w1").Phase, v1alpha1.NodeDraining)
 				assert.Equal(t, d.Actions, acts(act(ActionDrainStep, "w1")))
-				assert.Equal(t, lastAction(t, d, "w1").Attempt, int32(1), "the first attempt is kept")
+				assert.Equal(t, node(t, d, "w1").RebootCount, int32(1), "the first reboot still counts")
 				return
 			}
 			assert.Equal(t, node(t, d, "w1").Phase, v1alpha1.NodeRebooting)
@@ -145,14 +150,20 @@ func TestRebootReissueRunsEveryGateAgain(t *testing.T) {
 		})
 	}
 
-	t.Run("all gates pass: second and last attempt", func(t *testing.T) {
+	t.Run("all gates pass: staged, then the second and last reboot", func(t *testing.T) {
 		in := rebootingInput(t)
 		reissueToDraining(t, &in)
 		in.Now = in.Now.Add(5 * time.Second)
 		obs(&in, "w1", func(o *Observation) { o.DrainDone = true })
 		d := Decide(in)
-		assert.Equal(t, d.Actions, acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")))
-		assert.Equal(t, lastAction(t, d, "w1").Attempt, int32(2))
+		assert.Equal(t, d.Actions, acts(act(ActionApplyStaged, "w1")))
+		assert.Equal(t, node(t, d, "w1").Phase, v1alpha1.NodeStaging)
+
+		in.Status = d.Status
+		in.Now = in.Now.Add(5 * time.Second)
+		d = Decide(in)
+		assert.Equal(t, d.Actions, acts(act(ActionReboot, "w1")))
+		assert.Equal(t, node(t, d, "w1").RebootCount, int32(2))
 	})
 }
 
@@ -161,7 +172,8 @@ func TestRebootIsNeverIssuedMoreThanTwice(t *testing.T) {
 	reboots := 1
 	for range 8 {
 		in.Now = in.Now.Add(3 * time.Minute)
-		// Every drain completes at once, so only the attempt cap stops a reboot.
+		// Every drain completes at once and the stage persists at once, so
+		// only the reboot cap stops a reboot.
 		obs(&in, "w1", func(o *Observation) { o.DrainDone = true })
 		d := Decide(in)
 		reboots += count([]Decision{d}, ActionReboot, "w1")

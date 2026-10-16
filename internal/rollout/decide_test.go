@@ -28,7 +28,10 @@ const (
 	preflight    = v1alpha1.NodePreflight
 	awaitingAppr = v1alpha1.NodeAwaitingApproval
 	applying     = v1alpha1.NodeApplying
+	committing   = v1alpha1.NodeCommitting
+	outOfSync    = v1alpha1.NodeOutOfSync
 	draining     = v1alpha1.NodeDraining
+	staging      = v1alpha1.NodeStaging
 	rebooting    = v1alpha1.NodeRebooting
 	recovering   = v1alpha1.NodeRecovering
 	verifying    = v1alpha1.NodeVerifying
@@ -46,6 +49,9 @@ const (
 	condTrue    = metav1.ConditionTrue
 	condFalse   = metav1.ConditionFalse
 	condUnknown = metav1.ConditionUnknown
+
+	// tryTimeout is 2*healthTimeout + stabilization + tryMargin with the defaults.
+	tryTimeout = 22*time.Minute + 30*time.Second
 )
 
 func worker(name string) DesiredNode {
@@ -56,13 +62,23 @@ func controlPlane(name string) DesiredNode {
 	return DesiredNode{Name: name, Address: name + ".example", Role: roleControlPlane, Digest: "digest-" + name}
 }
 
+// healthy is a node that runs and persists the desired configuration.
 func healthy() Observation {
-	return Observation{TalosReachable: true, InSync: true, BootID: "boot-1", TalosHealthy: true, KubeReady: true}
+	return Observation{TalosReachable: true, InSync: true, PersistedInSync: true, BootID: "boot-1", TalosHealthy: true, KubeReady: true}
 }
 
+// live is a node whose active and persisted configuration both differ, without
+// a reboot being needed.
 func live() Observation {
 	o := healthy()
-	o.InSync = false
+	o.InSync, o.PersistedInSync = false, false
+	return o
+}
+
+// tried is a node mid-try: the desired configuration is active but not persisted.
+func tried() Observation {
+	o := healthy()
+	o.PersistedInSync = false
 	return o
 }
 
@@ -73,9 +89,23 @@ func needsReboot(paths ...string) Observation {
 	return o
 }
 
-func etcd(o Observation) Observation {
-	o.EtcdMember, o.EtcdHealthy = true, true
+// staged is the node after a staged apply: persisted but not active.
+func staged(o Observation) Observation {
+	o.PersistedInSync = true
 	return o
+}
+
+func etcd(o Observation) Observation {
+	o.EtcdMember, o.EtcdHealthy, o.APIServerReady = true, true, true
+	return o
+}
+
+func changes(n int) []v1alpha1.ConfigChange {
+	out := make([]v1alpha1.ConfigChange, n)
+	for i := range out {
+		out[i] = v1alpha1.ConfigChange{Path: fmt.Sprintf("machine.path%02d", i), Class: "Live"}
+	}
+	return out
 }
 
 func newInput(nodes []DesiredNode, obs map[string]Observation) Input {
@@ -83,6 +113,7 @@ func newInput(nodes []DesiredNode, obs map[string]Observation) Input {
 		Now:     t0,
 		Policy:  v1alpha1.RolloutPolicy{RebootPolicy: v1alpha1.RebootPolicyManual},
 		Budget:  1,
+		Mode:    v1alpha1.ModeReconcile,
 		Desired: Desired{Revision: "rev-1", Digest: digestA, Nodes: nodes},
 		Nodes:   obs,
 		Cluster: ClusterObservation{EtcdMembers: 3, EtcdHealthyMembers: 3, ChecksPassing: true},
@@ -90,6 +121,11 @@ func newInput(nodes []DesiredNode, obs map[string]Observation) Input {
 }
 
 func act(t ActionType, node string) Action { return Action{Type: t, Node: node} }
+
+// try is the ApplyTry action with the try timeout the defaults give.
+func try(node string) Action {
+	return Action{Type: ActionApplyTry, Node: node, TryTimeout: tryTimeout}
+}
 
 func acts(a ...Action) []Action {
 	if len(a) == 0 {
@@ -112,6 +148,35 @@ func obs(in *Input, node string, f func(o *Observation)) {
 	in.Nodes[node] = o
 }
 
+// ackDryRuns marks every unacknowledged dry run as accepted, as the controller
+// does once the call succeeds; a rejected one keeps its error. Other actions
+// are acknowledged explicitly with acknowledge, since whether Talos accepted
+// them is what a scenario tests.
+func ackDryRuns(st *v1alpha1.MachineConfigSetStatus) {
+	for i := range st.Nodes {
+		la := st.Nodes[i].LastAction
+		if la == nil || la.Type != string(ActionDryRun) || la.Acknowledged || la.Error != "" {
+			continue
+		}
+		ack := *la
+		ack.Acknowledged = true
+		st.Nodes[i].LastAction = &ack
+	}
+}
+
+// reject records that Talos refused the node's last action.
+func reject(name, err string) func(in *Input) {
+	return func(in *Input) {
+		for i := range in.Status.Nodes {
+			if in.Status.Nodes[i].Name == name && in.Status.Nodes[i].LastAction != nil {
+				la := *in.Status.Nodes[i].LastAction
+				la.Error = err
+				in.Status.Nodes[i].LastAction = &la
+			}
+		}
+	}
+}
+
 type want struct {
 	rollout v1alpha1.RolloutPhase // checked when set
 	nodes   map[string]v1alpha1.NodePhase
@@ -127,11 +192,15 @@ type step struct {
 	change func(in *Input)
 	want   want
 	check  func(t *testing.T, d Decision)
+	// noAck leaves a dry run issued in this step unacknowledged, as after a
+	// crash before the call returned.
+	noAck bool
 }
 
 // run drives Decide across steps, feeding each returned status into the next
-// step as the controller would after persisting it. Every step also checks
-// that Decide is deterministic and leaves its input alone.
+// step as the controller would after persisting it and, unless the step says
+// otherwise, acknowledging a dry run. Every step also checks that Decide is
+// deterministic and leaves its input alone.
 func run(t *testing.T, in Input, steps []step) []Decision {
 	t.Helper()
 	var out []Decision
@@ -149,7 +218,10 @@ func run(t *testing.T, in Input, steps []step) []Decision {
 			s.check(t, d)
 		}
 		out = append(out, d)
-		in.Status = d.Status
+		in.Status = *d.Status.DeepCopy()
+		if !s.noAck {
+			ackDryRuns(&in.Status)
+		}
 		in.ResumeRequested = false
 	}
 	return out
@@ -208,14 +280,20 @@ func count(ds []Decision, typ ActionType, nodeName string) int {
 	return n
 }
 
-// startSteps are the two steps every rollout of w1 begins with when the node
-// needs a reboot that is approved and the lease is held.
+// startDisruptive are the steps every rollout of w1 begins with when the node
+// needs a reboot that is approved and the lease is held: up to and including
+// the reboot.
 func startDisruptive() []step {
 	return []step{
 		{
 			name: "start",
 			want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": pending},
 				actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast},
+		},
+		{
+			name: "dry run", after: 5 * time.Second,
+			want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+				actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast},
 		},
 		{
 			name: "cordon and drain", after: 5 * time.Second,
@@ -227,13 +305,22 @@ func startDisruptive() []step {
 			},
 		},
 		{
-			name: "drained, stage and reboot", after: 5 * time.Second,
+			name: "drained, stage", after: 5 * time.Second,
 			change: func(in *Input) {
 				obs(in, "w1", func(o *Observation) { o.Unschedulable, o.DrainDone = true, true })
 			},
+			want: want{nodes: map[string]v1alpha1.NodePhase{"w1": staging},
+				actions: acts(act(ActionApplyStaged, "w1")), requeue: requeueFast},
+		},
+		{
+			name: "staged, reboot", after: 5 * time.Second,
+			change: func(in *Input) { in.Nodes["w1"] = staged(in.Nodes["w1"]) },
 			want: want{nodes: map[string]v1alpha1.NodePhase{"w1": rebooting},
-				actions: acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")),
-				events:  evs(ReasonNodeRebooting), requeue: requeueFast},
+				actions: acts(act(ActionReboot, "w1")), events: evs(ReasonNodeRebooting), requeue: requeueFast},
+			check: func(t *testing.T, d Decision) {
+				assert.Equal(t, node(t, d, "w1").BootID, "boot-1")
+				assert.Equal(t, node(t, d, "w1").RebootCount, int32(1))
+			},
 		},
 	}
 }
@@ -271,6 +358,7 @@ func TestDecide(t *testing.T) {
 						assert.Nil(t, d.Status.Rollout)
 						assert.Equal(t, d.Status.LastAppliedDigest, digestA)
 						assert.Equal(t, node(t, d, "w1").AppliedDigest, "digest-w1")
+						assert.True(t, node(t, d, "w1").PersistedInSync)
 						for _, c := range d.Status.Conditions {
 							assert.True(t, c.LastTransitionTime.Equal(&metav1.Time{Time: t0}), c.Type)
 						}
@@ -293,7 +381,90 @@ func TestDecide(t *testing.T) {
 			},
 		},
 		{
-			name: "live change on a worker end to end",
+			name: "DiffOnly reports what a rollout would change and applies nothing",
+			in: func() Input {
+				o := needsReboot("machine.kernel.args")
+				o.Changes, o.ChangeCount = changes(40), 40
+				in := newInput([]DesiredNode{worker("w1"), controlPlane("cp1")},
+					map[string]Observation{"w1": o, "cp1": etcd(healthy())})
+				in.Mode = v1alpha1.ModeDiffOnly
+				return in
+			},
+			steps: []step{
+				{
+					name: "report",
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": outOfSync, "cp1": inSync},
+						conds: map[string]metav1.ConditionStatus{
+							v1alpha1.ConditionReady: condFalse, v1alpha1.ConditionReconciling: condFalse,
+							v1alpha1.ConditionStalled: condFalse,
+						}},
+					check: func(t *testing.T, d Decision) {
+						assert.Nil(t, d.Status.Rollout)
+						assert.Equal(t, d.Status.LastAppliedDigest, "")
+						n := node(t, d, "w1")
+						assert.Len(t, n.Changes, maxChanges)
+						assert.Equal(t, n.Changes[0], v1alpha1.ConfigChange{Path: "machine.path00", Class: "Live"})
+						assert.Equal(t, n.ChangeCount, int32(40))
+						assert.True(t, n.RebootRequired)
+						assert.Equal(t, n.RebootPaths, []string{"machine.kernel.args"})
+						assert.False(t, n.PersistedInSync)
+						assert.Equal(t, n.Message, "40 path(s) differ; a reboot would be needed; spec.mode is DiffOnly, nothing is applied")
+						c := cond(t, d, v1alpha1.ConditionReady)
+						assert.Equal(t, c.Reason, ReasonDiffOnly)
+						assert.Contains(t, c.Message, "1 node(s) differ from Git and spec.mode is DiffOnly: w1")
+					},
+				},
+				{
+					name: "an unset mode reports too", after: time.Minute,
+					change: func(in *Input) { in.Mode = "" },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": outOfSync},
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionReady: condFalse}},
+					check: func(t *testing.T, d Decision) { assert.Nil(t, d.Status.Rollout) },
+				},
+				{
+					name: "Reconcile starts the rollout", after: time.Minute,
+					change: func(in *Input) { in.Mode = v1alpha1.ModeReconcile },
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": pending, "cp1": inSync},
+						actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) { assert.True(t, d.Status.Rollout.RequiresReboot) },
+				},
+			},
+		},
+		{
+			name: "DiffOnly during a rollout pauses it and emits nothing",
+			in: func() Input {
+				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{
+					name: "switched to DiffOnly", after: 5 * time.Second,
+					change: func(in *Input) { in.Mode = v1alpha1.ModeDiffOnly },
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": pending},
+						events: evs(ReasonDiffOnly),
+						conds: map[string]metav1.ConditionStatus{
+							v1alpha1.ConditionStalled: condTrue, v1alpha1.ConditionReady: condFalse,
+							v1alpha1.ConditionReconciling: condFalse,
+						}},
+					check: func(t *testing.T, d Decision) {
+						assert.True(t, d.Events[0].Warning)
+						assert.Equal(t, cond(t, d, v1alpha1.ConditionStalled).Reason, ReasonDiffOnly)
+						assert.Contains(t, d.Status.Rollout.Message, "DiffOnly")
+					},
+				},
+				{name: "no repeated event", after: time.Minute,
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": pending}}},
+				{
+					name: "Reconcile continues without a resume", after: time.Minute,
+					change: func(in *Input) { in.Mode = v1alpha1.ModeReconcile },
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionStalled: condFalse}},
+				},
+			},
+		},
+		{
+			name: "live change on a worker is tried, verified and committed",
 			in: func() Input {
 				return newInput([]DesiredNode{worker("w1"), controlPlane("cp1")},
 					map[string]Observation{"w1": live(), "cp1": etcd(healthy())})
@@ -315,20 +486,36 @@ func TestDecide(t *testing.T) {
 					},
 				},
 				{
-					name: "apply", after: 5 * time.Second,
-					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": applying},
-						actions: acts(act(ActionApplyNoReboot, "w1")), requeue: requeueFast},
+					name: "dry run", after: 5 * time.Second, noAck: true,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast},
 					check: func(t *testing.T, d Decision) {
 						assert.Equal(t, d.Status.Rollout.CurrentNode, "w1")
+						la := lastAction(t, d, "w1")
+						assert.Equal(t, la.Type, "DryRun")
+						assert.Equal(t, la.Attempt, int32(1))
+						assert.False(t, la.Acknowledged)
 					},
 				},
 				{
-					name: "restart applies nothing again", after: 5 * time.Second,
+					name: "restart before the dry run answered waits", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight}, requeue: requeueFast},
+				},
+				{
+					name: "accepted, try", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": applying},
+						actions: acts(try("w1")), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) {
+						assert.Equal(t, lastAction(t, d, "w1").Type, "ApplyTry")
+					},
+				},
+				{
+					name: "restart tries nothing again", after: 5 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": applying}, requeue: requeueFast},
 				},
 				{
 					name: "active, verify", after: 5 * time.Second,
-					change: func(in *Input) { in.Nodes["w1"] = healthy() },
+					change: func(in *Input) { in.Nodes["w1"] = tried() },
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow,
 						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionHealthy: condTrue}},
 				},
@@ -337,7 +524,21 @@ func TestDecide(t *testing.T) {
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow},
 				},
 				{
-					name: "complete", after: 10 * time.Second,
+					name: "stable, commit", after: 10 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": committing},
+						actions: acts(act(ActionCommit, "w1")), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) {
+						assert.False(t, node(t, d, "w1").PersistedInSync)
+						assert.Equal(t, lastAction(t, d, "w1").Type, "Commit")
+					},
+				},
+				{
+					name: "restart commits nothing again", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": committing}, requeue: requeueFast},
+				},
+				{
+					name: "persisted, complete", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = healthy() },
 					want: want{rollout: rolloutDone, nodes: map[string]v1alpha1.NodePhase{"w1": inSync, "cp1": inSync},
 						actions: acts(act(ActionUnpin, "")), events: evs(ReasonNodeCompleted, ReasonRolloutCompleted),
 						conds: map[string]metav1.ConditionStatus{
@@ -347,7 +548,11 @@ func TestDecide(t *testing.T) {
 						assert.Equal(t, d.Status.LastAppliedDigest, digestA)
 						assert.Equal(t, d.Status.LastAppliedRevision, "rev-1")
 						assert.NotNil(t, d.Status.Rollout.CompletedAt)
-						assert.Equal(t, node(t, d, "w1").AppliedDigest, "digest-w1")
+						n := node(t, d, "w1")
+						assert.Equal(t, n.AppliedDigest, "digest-w1")
+						assert.True(t, n.PersistedInSync)
+						assert.Nil(t, n.Changes)
+						assert.Equal(t, n.ChangeCount, int32(0))
 					},
 				},
 				{
@@ -355,16 +560,163 @@ func TestDecide(t *testing.T) {
 					want: want{rollout: rolloutDone, nodes: map[string]v1alpha1.NodePhase{"w1": inSync}},
 				},
 			},
+			after: func(t *testing.T, ds []Decision) {
+				assert.Equal(t, count(ds, ActionDryRun, "w1"), 1)
+				assert.Equal(t, count(ds, ActionApplyTry, "w1"), 1)
+				assert.Equal(t, count(ds, ActionCommit, "w1"), 1)
+			},
 		},
 		{
-			name: "health timeout fails the node and a resume applies again",
+			name: "a tried configuration that was persisted by someone else is not committed",
 			in: func() Input {
 				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
-				{name: "apply", after: 5 * time.Second,
-					want: want{actions: acts(act(ActionApplyNoReboot, "w1")), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", after: 5 * time.Second, want: want{actions: acts(try("w1")), requeue: requeueFast}},
+				{name: "active and persisted", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = healthy() },
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow}},
+				{name: "complete", after: 30 * time.Second,
+					want: want{rollout: rolloutDone, nodes: map[string]v1alpha1.NodePhase{"w1": inSync},
+						actions: acts(act(ActionUnpin, "")), events: evs(ReasonNodeCompleted, ReasonRolloutCompleted)}},
+			},
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionCommit, "w1"), 0) },
+		},
+		{
+			name: "a node that is active but not persisted is committed without a dry run",
+			in: func() Input {
+				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": tried()})
+			},
+			steps: []step{
+				{
+					name: "start",
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": pending},
+						actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) {
+						n := node(t, d, "w1")
+						assert.False(t, n.PersistedInSync)
+						assert.False(t, n.RebootRequired)
+					},
+				},
+				{
+					name: "commit", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": committing},
+						actions: acts(act(ActionCommit, "w1")), requeue: requeueFast},
+				},
+				{
+					name: "persisted", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = healthy() },
+					want: want{rollout: rolloutDone, nodes: map[string]v1alpha1.NodePhase{"w1": inSync},
+						actions: acts(act(ActionUnpin, "")), events: evs(ReasonNodeCompleted, ReasonRolloutCompleted)},
+				},
+			},
+			after: func(t *testing.T, ds []Decision) {
+				assert.Equal(t, count(ds, ActionDryRun, "w1"), 0)
+				assert.Equal(t, count(ds, ActionApplyTry, "w1"), 0)
+				assert.Equal(t, count(ds, ActionCommit, "w1"), 1)
+			},
+		},
+		{
+			name: "a rejected dry run pauses and a resume runs it again",
+			in: func() Input {
+				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, noAck: true,
+					want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{
+					name: "rejected", after: 5 * time.Second,
+					change: reject("w1", "machine.network.interfaces: unknown interface"),
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": paused},
+						events: evs(ReasonDryRunRejected),
+						conds:  map[string]metav1.ConditionStatus{v1alpha1.ConditionStalled: condTrue, v1alpha1.ConditionReady: condFalse}},
+					check: func(t *testing.T, d Decision) {
+						assert.True(t, d.Events[0].Warning)
+						assert.Equal(t, cond(t, d, v1alpha1.ConditionStalled).Reason, ReasonDryRunRejected)
+						assert.Contains(t, node(t, d, "w1").Message, "rejected the configuration: machine.network.interfaces: unknown interface")
+						assert.Equal(t, lastAction(t, d, "w1").Type, "DryRun")
+					},
+				},
+				{name: "stays paused without repeating", after: time.Minute,
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": paused}}},
+				{
+					name: "resume runs the dry run again", after: time.Minute,
+					change: func(in *Input) { in.ResumeRequested = true },
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), events: evs(ReasonRolloutResumed), requeue: requeueFast,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionStalled: condFalse}},
+					check: func(t *testing.T, d Decision) {
+						la := lastAction(t, d, "w1")
+						assert.Equal(t, la.Attempt, int32(1))
+						assert.Equal(t, la.Error, "")
+					},
+				},
+				{name: "accepted, try", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": applying}, actions: acts(try("w1")), requeue: requeueFast}},
+			},
+		},
+		{
+			name: "a try reverted during verification fails at once",
+			in: func() Input {
+				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", after: 5 * time.Second, want: want{actions: acts(try("w1")), requeue: requeueFast}},
+				{name: "active", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = tried() },
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow}},
+				{
+					name: "reverted", after: 10 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = live() },
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": failed},
+						events: evs(ReasonNodeFailed),
+						conds:  map[string]metav1.ConditionStatus{v1alpha1.ConditionStalled: condTrue}},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "w1").Message, "reverted the tried configuration during verification")
+					},
+				},
+			},
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionCommit, "w1"), 0) },
+		},
+		{
+			name: "a try reverted before the commit fails",
+			in: func() Input {
+				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", after: 5 * time.Second, want: want{actions: acts(try("w1")), requeue: requeueFast}},
+				{name: "active", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = tried() },
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow}},
+				{name: "commit", after: 30 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": committing}, actions: acts(act(ActionCommit, "w1")), requeue: requeueFast}},
+				{
+					name: "reverted", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = live() },
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": failed},
+						events: evs(ReasonNodeFailed)},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "w1").Message, "reverted the tried configuration before it was committed")
+					},
+				},
+			},
+		},
+		{
+			name: "health timeout fails the node and a resume starts over with a dry run",
+			in: func() Input {
+				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", after: 5 * time.Second, want: want{actions: acts(try("w1")), requeue: requeueFast}},
 				{
 					name: "timeout", after: 10 * time.Minute,
 					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": failed},
@@ -376,6 +728,7 @@ func TestDecide(t *testing.T) {
 					check: func(t *testing.T, d Decision) {
 						assert.True(t, d.Events[0].Warning)
 						assert.Equal(t, cond(t, d, v1alpha1.ConditionStalled).Reason, ReasonNodeFailed)
+						assert.Contains(t, node(t, d, "w1").Message, "not active 10m0s after the try")
 					},
 				},
 				{name: "stays failed", after: time.Minute,
@@ -383,23 +736,26 @@ func TestDecide(t *testing.T) {
 				{
 					name: "resume", after: time.Minute,
 					change: func(in *Input) { in.ResumeRequested = true },
-					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": applying},
-						actions: acts(act(ActionApplyNoReboot, "w1")), events: evs(ReasonRolloutResumed),
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), events: evs(ReasonRolloutResumed),
 						requeue: requeueFast,
 						conds:   map[string]metav1.ConditionStatus{v1alpha1.ConditionStalled: condFalse}},
 				},
+				{name: "try again", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": applying}, actions: acts(try("w1")), requeue: requeueFast}},
 			},
 		},
 		{
-			name: "a timed-out apply is re-observed before it fails",
+			name: "a timed-out try is re-observed before it fails",
 			in: func() Input {
 				return newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()})
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
-				{name: "apply", want: want{actions: acts(act(ActionApplyNoReboot, "w1")), requeue: requeueFast}},
+				{name: "dry run", want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", want: want{actions: acts(try("w1")), requeue: requeueFast}},
 				{name: "late but active", after: time.Hour,
-					change: func(in *Input) { in.Nodes["w1"] = healthy() },
+					change: func(in *Input) { in.Nodes["w1"] = tried() },
 					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow}},
 			},
 		},
@@ -410,9 +766,10 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
-				{name: "apply", want: want{actions: acts(act(ActionApplyNoReboot, "w1")), requeue: requeueFast}},
+				{name: "dry run", want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", want: want{actions: acts(try("w1")), requeue: requeueFast}},
 				{name: "active", after: 5 * time.Second,
-					change: func(in *Input) { in.Nodes["w1"] = healthy() },
+					change: func(in *Input) { in.Nodes["w1"] = tried() },
 					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": verifying}, requeue: requeueSlow}},
 				{
 					name: "not ready", after: 20 * time.Second,
@@ -437,6 +794,47 @@ func TestDecide(t *testing.T) {
 						assert.Contains(t, node(t, d, "w1").Message, "not healthy within 10m0s: Kubernetes node not Ready")
 					}},
 			},
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionCommit, "w1"), 0) },
+		},
+		{
+			name: "a control plane is not healthy until its kube-apiserver is ready",
+			in: func() Input {
+				return newInput([]DesiredNode{controlPlane("cp1")}, map[string]Observation{"cp1": etcd(live())})
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "cp1")), requeue: requeueFast}},
+				{name: "try", after: 5 * time.Second, want: want{actions: acts(try("cp1")), requeue: requeueFast}},
+				{
+					name: "active but the API server is not ready", after: 5 * time.Second,
+					change: func(in *Input) {
+						o := etcd(tried())
+						o.APIServerReady = false
+						in.Nodes["cp1"] = o
+					},
+					want: want{nodes: map[string]v1alpha1.NodePhase{"cp1": verifying}, requeue: requeueSlow,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionHealthy: condFalse}},
+					check: func(t *testing.T, d Decision) {
+						assert.Nil(t, node(t, d, "cp1").HealthySince)
+						assert.Contains(t, cond(t, d, v1alpha1.ConditionHealthy).Message, "kube-apiserver not ready on the node")
+					},
+				},
+				{
+					name: "ready", after: 10 * time.Second,
+					change: func(in *Input) { obs(in, "cp1", func(o *Observation) { o.APIServerReady = true }) },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"cp1": verifying}, requeue: requeueSlow,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionHealthy: condTrue}},
+				},
+				{
+					name: "not ready past the timeout", after: 10 * time.Minute,
+					change: func(in *Input) { obs(in, "cp1", func(o *Observation) { o.APIServerReady = false }) },
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"cp1": failed},
+						events: evs(ReasonNodeFailed)},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "cp1").Message, "not healthy within 10m0s: kube-apiserver not ready on the node")
+					},
+				},
+			},
 		},
 		{
 			name: "a node installed mid-rollout waits behind the node in progress",
@@ -446,18 +844,62 @@ func TestDecide(t *testing.T) {
 			steps: []step{
 				{name: "start", want: want{nodes: map[string]v1alpha1.NodePhase{"a": awaitingNode, "b": pending},
 					actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
-				{name: "b applies", want: want{actions: acts(act(ActionApplyNoReboot, "b")), requeue: requeueFast}},
+				{name: "b dry run", want: want{actions: acts(act(ActionDryRun, "b")), requeue: requeueFast}},
+				{name: "b tries", after: 5 * time.Second, want: want{actions: acts(try("b")), requeue: requeueFast}},
 				{name: "a installed", after: 5 * time.Second,
 					change: func(in *Input) { in.Nodes["a"] = live() },
 					want: want{nodes: map[string]v1alpha1.NodePhase{"a": pending, "b": applying},
 						requeue: requeueFast}},
 				{name: "b active", after: 5 * time.Second,
-					change: func(in *Input) { in.Nodes["b"] = healthy() },
+					change: func(in *Input) { in.Nodes["b"] = tried() },
 					want:   want{nodes: map[string]v1alpha1.NodePhase{"a": pending, "b": verifying}, requeue: requeueSlow}},
-				{name: "b done, a starts", after: 30 * time.Second,
-					want: want{nodes: map[string]v1alpha1.NodePhase{"a": applying, "b": completed},
-						actions: acts(act(ActionApplyNoReboot, "a")), events: evs(ReasonNodeCompleted),
+				{name: "b commits", after: 30 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"a": pending, "b": committing},
+						actions: acts(act(ActionCommit, "b")), requeue: requeueFast}},
+				{name: "b done, a starts", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["b"] = healthy() },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"a": preflight, "b": completed},
+						actions: acts(act(ActionDryRun, "a")), events: evs(ReasonNodeCompleted),
 						requeue: requeueFast}},
+			},
+		},
+		{
+			name: "cooldown holds the next node after one completes",
+			in: func() Input {
+				in := newInput([]DesiredNode{worker("a"), worker("b")}, map[string]Observation{"a": live(), "b": live()})
+				in.Policy.Cooldown = metav1.Duration{Duration: time.Minute}
+				return in
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "a dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "a")), requeue: requeueFast}},
+				{name: "a tries", after: 5 * time.Second, want: want{actions: acts(try("a")), requeue: requeueFast}},
+				{name: "a active", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["a"] = tried() },
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"a": verifying}, requeue: requeueSlow}},
+				{name: "a commits", after: 30 * time.Second,
+					want: want{actions: acts(act(ActionCommit, "a")), requeue: requeueFast}},
+				{
+					name: "a done, b cools down", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["a"] = healthy() },
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"a": completed, "b": pending},
+						events: evs(ReasonNodeCompleted), requeue: time.Minute,
+						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionReconciling: condTrue, v1alpha1.ConditionStalled: condFalse}},
+					check: func(t *testing.T, d Decision) {
+						assert.Equal(t, d.Status.Rollout.CurrentNode, "")
+						assert.Contains(t, d.Status.Rollout.Message, "cooling down for 1m0s")
+					},
+				},
+				{
+					name: "still cooling down", after: 20 * time.Second,
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"b": pending}, requeue: 40 * time.Second},
+				},
+				{
+					name: "b starts", after: 40 * time.Second,
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"b": preflight},
+						actions: acts(act(ActionDryRun, "b")), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) { assert.Equal(t, d.Status.Rollout.CurrentNode, "b") },
+				},
 			},
 		},
 		{
@@ -470,6 +912,9 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run before any gate", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight, "w2": pending},
+						actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
 				{
 					name: "wait for budget", after: 5 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight, "w2": pending}, requeue: requeueSlow},
@@ -483,7 +928,7 @@ func TestDecide(t *testing.T) {
 					name: "budget raised", after: 10 * time.Second,
 					change: func(in *Input) { in.Budget = 2 },
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": applying},
-						actions: acts(act(ActionApplyNoReboot, "w1")), requeue: requeueFast},
+						actions: acts(try("w1")), requeue: requeueFast},
 				},
 			},
 		},
@@ -500,6 +945,7 @@ func TestDecide(t *testing.T) {
 					name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast},
 					check: func(t *testing.T, d Decision) { assert.True(t, d.Status.Rollout.RequiresReboot) },
 				},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
 				{
 					name: "pause", after: 5 * time.Second,
 					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": paused},
@@ -531,17 +977,25 @@ func TestDecide(t *testing.T) {
 					name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast,
 						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionApprovalRequired: condTrue}},
 				},
-				{name: "live node before it proceeds", after: 5 * time.Second,
-					want: want{nodes: map[string]v1alpha1.NodePhase{"a": applying, "b": pending, "c": pending},
-						actions: acts(act(ActionApplyNoReboot, "a")), requeue: requeueFast}},
+				{name: "live node before it validates", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"a": preflight, "b": pending, "c": pending},
+						actions: acts(act(ActionDryRun, "a")), requeue: requeueFast}},
+				{name: "a tries", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"a": applying}, actions: acts(try("a")), requeue: requeueFast}},
 				{name: "a active", after: 5 * time.Second,
-					change: func(in *Input) { in.Nodes["a"] = healthy() },
+					change: func(in *Input) { in.Nodes["a"] = tried() },
 					want:   want{nodes: map[string]v1alpha1.NodePhase{"a": verifying}, requeue: requeueSlow}},
+				{name: "a commits", after: 30 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"a": committing}, actions: acts(act(ActionCommit, "a")), requeue: requeueFast}},
+				{name: "a done, b validates", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["a"] = healthy() },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"a": completed, "b": preflight, "c": pending},
+						actions: acts(act(ActionDryRun, "b")), events: evs(ReasonNodeCompleted), requeue: requeueFast}},
 				{
-					name: "b awaits approval, c waits behind it", after: 30 * time.Second,
+					name: "b awaits approval, c waits behind it", after: 5 * time.Second,
 					want: want{rollout: rolloutApproval,
 						nodes:  map[string]v1alpha1.NodePhase{"a": completed, "b": awaitingAppr, "c": pending},
-						events: evs(ReasonNodeCompleted, ReasonApprovalRequired),
+						events: evs(ReasonApprovalRequired),
 						conds: map[string]metav1.ConditionStatus{
 							v1alpha1.ConditionApprovalRequired: condTrue, v1alpha1.ConditionRebootRequired: condTrue,
 							v1alpha1.ConditionReconciling: condFalse, v1alpha1.ConditionStalled: condFalse,
@@ -570,6 +1024,7 @@ func TestDecide(t *testing.T) {
 						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionApprovalRequired: condFalse}},
 				},
 			},
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionDryRun, "b"), 1) },
 		},
 		{
 			name: "full disruptive path reboots exactly once",
@@ -580,6 +1035,9 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
 				{name: "acquire lease", after: 5 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
 						actions: acts(act(ActionAcquireLease, "")), requeue: requeueSlow}},
@@ -603,13 +1061,21 @@ func TestDecide(t *testing.T) {
 					check: func(t *testing.T, d Decision) { assert.Contains(t, node(t, d, "w1").Message, "tenant/vm-1") },
 				},
 				{
-					name: "drained, stage and reboot", after: 5 * time.Second,
+					name: "drained, stage", after: 5 * time.Second,
 					change: func(in *Input) {
 						obs(in, "w1", func(o *Observation) { o.DrainDone, o.DrainBlockedBy = true, nil })
 					},
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": staging},
+						actions: acts(act(ActionApplyStaged, "w1")), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) { assert.Equal(t, node(t, d, "w1").BootID, "") },
+				},
+				{name: "restart before the stage shows", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": staging}, requeue: requeueFast}},
+				{
+					name: "staged, reboot", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = staged(in.Nodes["w1"]) },
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": rebooting},
-						actions: acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")),
-						events:  evs(ReasonNodeRebooting), requeue: requeueFast},
+						actions: acts(act(ActionReboot, "w1")), events: evs(ReasonNodeRebooting), requeue: requeueFast},
 					check: func(t *testing.T, d Decision) { assert.Equal(t, node(t, d, "w1").BootID, "boot-1") },
 				},
 				{name: "restart before the reboot shows", after: 5 * time.Second,
@@ -639,6 +1105,12 @@ func TestDecide(t *testing.T) {
 					name: "verified, uncordon", after: 30 * time.Second,
 					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": completed},
 						actions: acts(act(ActionUncordon, "w1")), events: evs(ReasonNodeCompleted), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) {
+						n := node(t, d, "w1")
+						assert.Equal(t, n.RebootCount, int32(0))
+						assert.Equal(t, n.BootID, "")
+						assert.False(t, n.RebootRequired)
+					},
 				},
 				{name: "uncordon failed, retried", after: 5 * time.Second,
 					want: want{rollout: progressing, actions: acts(act(ActionUncordon, "w1")), requeue: requeueFast}},
@@ -653,9 +1125,56 @@ func TestDecide(t *testing.T) {
 				},
 			},
 			after: func(t *testing.T, ds []Decision) {
+				assert.Equal(t, count(ds, ActionDryRun, "w1"), 1)
 				assert.Equal(t, count(ds, ActionReboot, "w1"), 1)
 				assert.Equal(t, count(ds, ActionApplyStaged, "w1"), 1)
+				assert.Equal(t, count(ds, ActionCommit, "w1"), 0)
 			},
+		},
+		{
+			name: "a staged apply is verified before the reboot",
+			in:   disruptiveInput,
+			steps: append(startDisruptive()[:4],
+				step{
+					name: "stage accepted, not persisted yet", after: 5 * time.Second,
+					change: acknowledge("w1"),
+					want:   want{nodes: map[string]v1alpha1.NodePhase{"w1": staging}, requeue: requeueFast},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "w1").Message, "waiting for the stage to take effect")
+						assert.Equal(t, node(t, d, "w1").BootID, "")
+					},
+				},
+				step{
+					name: "still not persisted", after: time.Minute,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": staging}, requeue: requeueFast},
+				},
+				step{
+					name: "persisted, reboot", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = staged(in.Nodes["w1"]) },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": rebooting},
+						actions: acts(act(ActionReboot, "w1")), events: evs(ReasonNodeRebooting), requeue: requeueFast},
+				},
+			),
+			after: func(t *testing.T, ds []Decision) {
+				assert.Equal(t, count(ds, ActionApplyStaged, "w1"), 1)
+				assert.Equal(t, count(ds, ActionReboot, "w1"), 1)
+			},
+		},
+		{
+			name: "a staged apply that never persists fails",
+			in:   disruptiveInput,
+			steps: append(startDisruptive()[:4],
+				step{
+					name: "timeout", after: 10 * time.Minute,
+					change: acknowledge("w1"),
+					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": failed},
+						events: evs(ReasonNodeFailed)},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "w1").Message, "staged configuration not persisted within 10m0s")
+					},
+				},
+			),
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionReboot, "w1"), 0) },
 		},
 		{
 			name: "an already cordoned node is not uncordoned",
@@ -666,16 +1185,19 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
 				{
 					name: "drain without cordon", after: 5 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": draining},
 						actions: acts(act(ActionDrainStep, "w1")), events: evs(ReasonNodeDraining), requeue: requeueFast},
 					check: func(t *testing.T, d Decision) { assert.False(t, node(t, d, "w1").CordonedByController) },
 				},
-				{name: "reboot", after: 5 * time.Second,
+				{name: "stage", after: 5 * time.Second,
 					change: func(in *Input) { obs(in, "w1", func(o *Observation) { o.DrainDone = true }) },
-					want: want{actions: acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")),
-						events: evs(ReasonNodeRebooting), requeue: requeueFast}},
+					want:   want{actions: acts(act(ActionApplyStaged, "w1")), requeue: requeueFast}},
+				{name: "reboot", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = staged(in.Nodes["w1"]) },
+					want:   want{actions: acts(act(ActionReboot, "w1")), events: evs(ReasonNodeRebooting), requeue: requeueFast}},
 				{
 					name: "back and active", after: 2 * time.Minute,
 					change: func(in *Input) {
@@ -698,10 +1220,8 @@ func TestDecide(t *testing.T) {
 		{
 			name: "drain timeout fails and a resume keeps the cordon",
 			in:   disruptiveInput,
-			steps: []step{
-				startDisruptive()[0],
-				startDisruptive()[1],
-				{
+			steps: append(startDisruptive()[:3],
+				step{
 					name: "blocked", after: 5 * time.Second,
 					change: func(in *Input) {
 						obs(in, "w1", func(o *Observation) {
@@ -711,7 +1231,7 @@ func TestDecide(t *testing.T) {
 					},
 					want: want{actions: acts(act(ActionDrainStep, "w1")), requeue: requeueFast},
 				},
-				{
+				step{
 					name: "timeout", after: 30 * time.Minute,
 					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": failed},
 						events: evs(ReasonNodeFailed),
@@ -723,15 +1243,20 @@ func TestDecide(t *testing.T) {
 						assert.True(t, n.CordonedByController)
 					},
 				},
-				{
-					name: "resume drains again without cordoning", after: time.Minute,
+				step{
+					name: "resume validates again", after: time.Minute,
 					change: func(in *Input) { in.ResumeRequested = true },
-					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": draining},
-						actions: acts(act(ActionDrainStep, "w1")),
-						events:  evs(ReasonRolloutResumed, ReasonNodeDraining), requeue: requeueFast},
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), events: evs(ReasonRolloutResumed), requeue: requeueFast},
 					check: func(t *testing.T, d Decision) { assert.True(t, node(t, d, "w1").CordonedByController) },
 				},
-			},
+				step{
+					name: "drains again without cordoning", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": draining},
+						actions: acts(act(ActionDrainStep, "w1")), events: evs(ReasonNodeDraining), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) { assert.True(t, node(t, d, "w1").CordonedByController) },
+				},
+			),
 		},
 		{
 			name: "node does not come back after the reboot",
@@ -748,7 +1273,7 @@ func TestDecide(t *testing.T) {
 			}),
 		},
 		{
-			name: "staging or reboot failed, resume reboots only through the full path",
+			name: "reboot failed, resume reboots only through the full path",
 			in:   disruptiveInput,
 			steps: append(startDisruptive(),
 				step{
@@ -761,25 +1286,40 @@ func TestDecide(t *testing.T) {
 					},
 				},
 				step{
-					name: "resume re-preflights and drains, no reboot yet", after: time.Minute,
+					name: "resume validates again", after: time.Minute,
 					change: func(in *Input) {
 						in.ResumeRequested = true
 						obs(in, "w1", func(o *Observation) { o.DrainDone = false })
 					},
-					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": draining},
-						actions: acts(act(ActionDrainStep, "w1")),
-						events:  evs(ReasonRolloutResumed, ReasonNodeDraining), requeue: requeueFast},
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionDryRun, "w1")), events: evs(ReasonRolloutResumed), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) {
+						n := node(t, d, "w1")
+						assert.Equal(t, n.RebootCount, int32(0))
+						assert.Equal(t, n.BootID, "")
+					},
 				},
 				step{
-					name: "drained again, reboot again", after: 5 * time.Second,
+					name: "drains again, no reboot yet", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": draining},
+						actions: acts(act(ActionDrainStep, "w1")), events: evs(ReasonNodeDraining), requeue: requeueFast},
+				},
+				step{
+					name: "drained again, stage again", after: 5 * time.Second,
 					change: func(in *Input) { obs(in, "w1", func(o *Observation) { o.DrainDone = true }) },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": staging},
+						actions: acts(act(ActionApplyStaged, "w1")), requeue: requeueFast},
+				},
+				step{
+					name: "staged again, reboot again", after: 5 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": rebooting},
-						actions: acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")),
-						events:  evs(ReasonNodeRebooting), requeue: requeueFast},
+						actions: acts(act(ActionReboot, "w1")), events: evs(ReasonNodeRebooting), requeue: requeueFast},
+					check: func(t *testing.T, d Decision) { assert.Equal(t, node(t, d, "w1").RebootCount, int32(1)) },
 				},
 			),
 			after: func(t *testing.T, ds []Decision) {
 				assert.Equal(t, count(ds, ActionReboot, "w1"), 2)
+				assert.Equal(t, count(ds, ActionApplyStaged, "w1"), 2)
 			},
 		},
 		{
@@ -806,9 +1346,8 @@ func TestDecide(t *testing.T) {
 				in.Cluster.ControllerNode = "w1"
 				return in
 			},
-			steps: []step{
-				startDisruptive()[0],
-				{
+			steps: append(startDisruptive()[:2],
+				step{
 					name: "pause", after: 5 * time.Second,
 					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"w1": paused},
 						events: evs(ReasonControllerNode),
@@ -817,7 +1356,7 @@ func TestDecide(t *testing.T) {
 						assert.Equal(t, cond(t, d, v1alpha1.ConditionStalled).Reason, ReasonControllerNode)
 					},
 				},
-				{
+				step{
 					name: "controller moved", after: time.Minute,
 					change: func(in *Input) { in.Cluster.ControllerNode = "w2" },
 					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": draining},
@@ -825,7 +1364,8 @@ func TestDecide(t *testing.T) {
 						events:  evs(ReasonNodeDraining), requeue: requeueFast,
 						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionStalled: condFalse}},
 				},
-			},
+			),
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionDryRun, "w1"), 1) },
 		},
 		{
 			name: "single control plane is refused and verified after a manual reboot",
@@ -839,6 +1379,7 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "cp1")), requeue: requeueFast}},
 				{
 					name: "pause", after: 5 * time.Second,
 					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"cp1": paused},
@@ -865,6 +1406,7 @@ func TestDecide(t *testing.T) {
 			after: func(t *testing.T, ds []Decision) {
 				assert.Equal(t, count(ds, ActionReboot, "cp1"), 0)
 				assert.Equal(t, count(ds, ActionDrainStep, "cp1"), 0)
+				assert.Equal(t, count(ds, ActionCommit, "cp1"), 0)
 			},
 		},
 		{
@@ -876,8 +1418,9 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
-				{name: "apply", want: want{nodes: map[string]v1alpha1.NodePhase{"cp1": applying},
-					actions: acts(act(ActionApplyNoReboot, "cp1")), requeue: requeueFast}},
+				{name: "dry run", want: want{actions: acts(act(ActionDryRun, "cp1")), requeue: requeueFast}},
+				{name: "try", want: want{nodes: map[string]v1alpha1.NodePhase{"cp1": applying},
+					actions: acts(try("cp1")), requeue: requeueFast}},
 			},
 		},
 		{
@@ -895,6 +1438,7 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "cp1")), requeue: requeueFast}},
 				{
 					name: "wait for quorum", after: 5 * time.Second,
 					want:  want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"cp1": preflight}, requeue: requeueSlow},
@@ -910,12 +1454,45 @@ func TestDecide(t *testing.T) {
 			},
 		},
 		{
+			name: "a learner's live change does not wait for a quorum margin",
+			in: func() Input {
+				o := etcd(live())
+				o.EtcdLearner = true
+				in := newInput([]DesiredNode{controlPlane("cp1")}, map[string]Observation{"cp1": o})
+				in.Cluster.EtcdHealthyMembers = 2
+				return in
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "cp1")), requeue: requeueFast}},
+				{name: "try", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"cp1": applying}, actions: acts(try("cp1")), requeue: requeueFast}},
+			},
+		},
+		{
+			name: "a voting member's live change waits for a quorum margin",
+			in: func() Input {
+				in := newInput([]DesiredNode{controlPlane("cp1")}, map[string]Observation{"cp1": etcd(live())})
+				in.Cluster.EtcdHealthyMembers = 2
+				return in
+			},
+			steps: []step{
+				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "cp1")), requeue: requeueFast}},
+				{
+					name: "wait", after: 5 * time.Second,
+					want: want{nodes: map[string]v1alpha1.NodePhase{"cp1": preflight}, requeue: requeueSlow},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "cp1").Message, "2 of 3 healthy, 1 remain without it, need 2")
+					},
+				},
+			},
+		},
+		{
 			name: "approval revoked while draining stops before the reboot",
 			in:   disruptiveInput,
-			steps: []step{
-				startDisruptive()[0],
-				startDisruptive()[1],
-				{
+			steps: append(startDisruptive()[:3],
+				step{
 					name: "drained but no longer approved", after: 5 * time.Second,
 					change: func(in *Input) {
 						in.ApprovedDigest = ""
@@ -925,7 +1502,8 @@ func TestDecide(t *testing.T) {
 						events: evs(ReasonApprovalRequired)},
 					check: func(t *testing.T, d Decision) { assert.True(t, node(t, d, "w1").CordonedByController) },
 				},
-			},
+			),
+			after: func(t *testing.T, ds []Decision) { assert.Equal(t, count(ds, ActionApplyStaged, "w1"), 0) },
 		},
 		{
 			name: "a node not installed yet does not block completion",
@@ -935,12 +1513,16 @@ func TestDecide(t *testing.T) {
 			steps: []step{
 				{name: "start", want: want{nodes: map[string]v1alpha1.NodePhase{"w1": pending, "w2": awaitingNode},
 					actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
-				{name: "apply", want: want{actions: acts(act(ActionApplyNoReboot, "w1")), requeue: requeueFast}},
+				{name: "dry run", want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
+				{name: "try", want: want{actions: acts(try("w1")), requeue: requeueFast}},
 				{name: "active", after: 5 * time.Second,
-					change: func(in *Input) { in.Nodes["w1"] = healthy() },
+					change: func(in *Input) { in.Nodes["w1"] = tried() },
 					want:   want{requeue: requeueSlow}},
+				{name: "commit", after: 30 * time.Second,
+					want: want{actions: acts(act(ActionCommit, "w1")), requeue: requeueFast}},
 				{
-					name: "complete", after: 30 * time.Second,
+					name: "complete", after: 5 * time.Second,
+					change: func(in *Input) { in.Nodes["w1"] = healthy() },
 					want: want{rollout: rolloutDone, nodes: map[string]v1alpha1.NodePhase{"w1": inSync, "w2": awaitingNode},
 						actions: acts(act(ActionUnpin, "")), events: evs(ReasonNodeCompleted, ReasonRolloutCompleted),
 						conds: map[string]metav1.ConditionStatus{v1alpha1.ConditionReady: condTrue}},
@@ -1015,7 +1597,7 @@ func TestDecide(t *testing.T) {
 						assert.Equal(t, names, []string{"w-a", "w-b", "cp-a"})
 					},
 				},
-				{name: "first worker", want: want{actions: acts(act(ActionApplyNoReboot, "w-a")), requeue: requeueFast}},
+				{name: "first worker", want: want{actions: acts(act(ActionDryRun, "w-a")), requeue: requeueFast}},
 			},
 		},
 		{
@@ -1033,6 +1615,7 @@ func TestDecide(t *testing.T) {
 			},
 			steps: []step{
 				{name: "start", want: want{actions: acts(act(ActionPin, "")), events: evs(ReasonRolloutStarted), requeue: requeueFast}},
+				{name: "dry run", after: 5 * time.Second, want: want{actions: acts(act(ActionDryRun, "w1")), requeue: requeueFast}},
 				{
 					name: "waiting on checks", after: 5 * time.Second,
 					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight}, requeue: requeueSlow,
@@ -1064,7 +1647,7 @@ func TestDecide(t *testing.T) {
 // persisted status and unchanged observations, as after a restart or a failed
 // action. Actions taken on entry to a phase must not appear again.
 func TestDecideRestart(t *testing.T) {
-	once := []ActionType{ActionPin, ActionApplyNoReboot, ActionApplyStaged, ActionReboot}
+	once := []ActionType{ActionPin, ActionDryRun, ActionApplyTry, ActionCommit, ActionApplyStaged, ActionReboot}
 	tests := []struct {
 		name  string
 		in    Input
@@ -1075,10 +1658,12 @@ func TestDecideRestart(t *testing.T) {
 			in:   disruptiveInput(),
 			steps: []func(in *Input){
 				nil, // start
+				nil, // dry run
 				nil, // cordon and drain
 				func(in *Input) {
 					obs(in, "w1", func(o *Observation) { o.Unschedulable, o.DrainDone = true, true })
 				},
+				func(in *Input) { in.Nodes["w1"] = staged(in.Nodes["w1"]) },
 				func(in *Input) { in.Nodes["w1"] = Observation{} },
 				func(in *Input) {
 					o := healthy()
@@ -1088,9 +1673,16 @@ func TestDecideRestart(t *testing.T) {
 			},
 		},
 		{
-			name:  "live",
-			in:    newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()}),
-			steps: []func(in *Input){nil, nil, func(in *Input) { in.Nodes["w1"] = healthy() }},
+			name: "live",
+			in:   newInput([]DesiredNode{worker("w1")}, map[string]Observation{"w1": live()}),
+			steps: []func(in *Input){
+				nil, // start
+				nil, // dry run
+				nil, // try
+				func(in *Input) { in.Nodes["w1"] = tried() },
+				func(in *Input) { in.Now = in.Now.Add(30 * time.Second) }, // stabilised, commit
+				func(in *Input) { in.Nodes["w1"] = healthy() },
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -1118,11 +1710,17 @@ func TestDecideRestart(t *testing.T) {
 						assert.NotEqual(t, e.Reason, f.Reason, "step %d repeated an event", i)
 					}
 				}
-				in.Status = second.Status
+				in.Status = *second.Status.DeepCopy()
+				ackDryRuns(&in.Status)
 				all = append(all, first, second)
 			}
-			if tt.name == "disruptive" {
+			switch tt.name {
+			case "disruptive":
 				assert.Equal(t, count(all, ActionReboot, "w1"), 1)
+				assert.Equal(t, count(all, ActionApplyStaged, "w1"), 1)
+			case "live":
+				assert.Equal(t, count(all, ActionApplyTry, "w1"), 1)
+				assert.Equal(t, count(all, ActionCommit, "w1"), 1)
 			}
 		})
 	}

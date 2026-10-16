@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"sync"
 	"testing/fstest"
+	"time"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 	"github.com/containdk/talos-machineconfig-controller/internal/diff"
@@ -126,26 +127,59 @@ func (s *fakeSnapshots) Delete(_ context.Context, namespace, name string) error 
 	return nil
 }
 
-// fakeTalosNode is one node as the fake Talos API serves it, by address.
+// fakeTalosNode is one node as the fake Talos API serves it, by address. It
+// keeps the two MachineConfig slots Talos keeps: active is what runs,
+// persisted is what the next boot loads. A try sets active only, a staged
+// apply persisted only, a no-reboot apply both, and a reboot activates
+// persisted. A nil persisted slot is a node in maintenance mode.
 type fakeTalosNode struct {
-	config      []byte
+	active      []byte
+	persisted   []byte
 	bootID      string
 	unreachable bool
 	etcdHealthy bool
 }
 
+// syncedNode is a reachable node running cfg in both slots.
+func syncedNode(cfg, bootID string) *fakeTalosNode {
+	n := &fakeTalosNode{bootID: bootID}
+	n.set([]byte(cfg))
+	return n
+}
+
+// set puts cfg in both slots.
+func (n *fakeTalosNode) set(cfg []byte) {
+	n.active, n.persisted = bytes.Clone(cfg), bytes.Clone(cfg)
+}
+
+// Fake operations, as the call log and opErr name them.
+const (
+	opDryRun = "DryRun"
+	opTry    = "ApplyTry"
+	opReboot = "Reboot"
+)
+
 type fakeTalos struct {
-	mu       sync.Mutex
-	nodes    map[string]*fakeTalosNode
-	members  []talos.EtcdMember
-	calls    []string
+	mu      sync.Mutex
+	nodes   map[string]*fakeTalosNode
+	members []talos.EtcdMember
+	// calls logs every write: "DryRun <addr>", "ApplyTry <addr>",
+	// "Apply <addr> NoReboot", "Apply <addr> Staged" and "Reboot <addr>".
+	calls []string
+	// applyErr fails every Apply and ApplyTry. opErr fails one operation,
+	// keyed by opDryRun, opTry or the talos.ApplyMode as a string.
 	applyErr error
+	opErr    map[string]error
 	onApply  func()
+	// onReboot sees the node as the reboot finds it, before it activates the persisted slot.
+	onReboot func(n *fakeTalosNode)
 	news     int
 	closed   int
 }
 
-func newFakeTalos() *fakeTalos { return &fakeTalos{nodes: map[string]*fakeTalosNode{}} }
+func newFakeTalos() *fakeTalos {
+	return &fakeTalos{nodes: map[string]*fakeTalosNode{}, opErr: map[string]error{}}
+}
 
 func (f *fakeTalos) New(context.Context, []byte, string) (talos.Client, error) {
 	f.mu.Lock()
@@ -162,6 +196,37 @@ func (f *fakeTalos) callLog() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.calls...)
+}
+
+// failOp makes one operation fail until clearOp.
+func (f *fakeTalos) failOp(op string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.opErr[op] = err
+}
+
+func (f *fakeTalos) clearOp(op string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.opErr, op)
+}
+
+// revert restores the active slot to the persisted one, as the node does when
+// a try times out.
+func (f *fakeTalos) revert(addr string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n, ok := f.nodes[addr]; ok {
+		n.active = bytes.Clone(n.persisted)
+	}
+}
+
+// node returns a copy of the node's state, for assertions.
+func (f *fakeTalos) node(addr string) fakeTalosNode {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := f.nodes[addr]
+	return fakeTalosNode{active: bytes.Clone(n.active), persisted: bytes.Clone(n.persisted), bootID: n.bootID, unreachable: n.unreachable, etcdHealthy: n.etcdHealthy}
 }
 
 type fakeTalosClient struct{ f *fakeTalos }
@@ -181,10 +246,24 @@ func (c *fakeTalosClient) MachineConfig(_ context.Context, addr string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	return n.config, nil
+	return bytes.Clone(n.active), nil
 }
 
-func (c *fakeTalosClient) Apply(_ context.Context, addr string, cfg []byte, mode talos.ApplyMode, _ bool) (talos.ApplyResult, error) {
+func (c *fakeTalosClient) PersistedConfig(_ context.Context, addr string) ([]byte, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	n, err := c.node(addr)
+	if err != nil {
+		return nil, err
+	}
+	if n.persisted == nil {
+		return nil, fmt.Errorf("node %s: %w", addr, talos.ErrNotPersisted)
+	}
+	return bytes.Clone(n.persisted), nil
+}
+
+// write runs the hook, logs the call, and returns the node or the injected error.
+func (c *fakeTalosClient) write(addr, op, call string) (*fakeTalosNode, error) {
 	c.f.mu.Lock()
 	hook := c.f.onApply
 	c.f.mu.Unlock()
@@ -193,24 +272,69 @@ func (c *fakeTalosClient) Apply(_ context.Context, addr string, cfg []byte, mode
 	}
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
-	c.f.record(fmt.Sprintf("Apply %s %s", addr, mode))
+	c.f.record(call)
 	if c.f.applyErr != nil {
-		return talos.ApplyResult{}, c.f.applyErr
+		return nil, c.f.applyErr
 	}
-	n, err := c.node(addr)
+	if err := c.f.opErr[op]; err != nil {
+		return nil, err
+	}
+	return c.node(addr)
+}
+
+func (c *fakeTalosClient) Apply(_ context.Context, addr string, cfg []byte, mode talos.ApplyMode, dryRun bool) (talos.ApplyResult, error) {
+	op, call := string(mode), fmt.Sprintf("Apply %s %s", addr, mode)
+	if dryRun {
+		op, call = opDryRun, opDryRun+" "+addr
+	}
+	n, err := c.write(addr, op, call)
 	if err != nil {
 		return talos.ApplyResult{}, err
 	}
-	if mode == talos.ApplyNoReboot {
-		n.config = cfg
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	switch {
+	case dryRun:
+		return talos.ApplyResult{Mode: string(mode), ModeDetails: "dry run\n--- diff that must not be logged"}, nil
+	case mode == talos.ApplyNoReboot:
+		n.set(cfg)
+	case mode == talos.ApplyStaged:
+		n.persisted = bytes.Clone(cfg)
 	}
 	return talos.ApplyResult{Mode: string(mode)}, nil
 }
 
+func (c *fakeTalosClient) ApplyTry(_ context.Context, addr string, cfg []byte, timeout time.Duration) (talos.ApplyResult, error) {
+	if timeout <= 0 {
+		return talos.ApplyResult{}, fmt.Errorf("try timeout must be positive, got %s", timeout)
+	}
+	n, err := c.write(addr, opTry, opTry+" "+addr)
+	if err != nil {
+		return talos.ApplyResult{}, err
+	}
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	n.active = bytes.Clone(cfg)
+	return talos.ApplyResult{Mode: "Try"}, nil
+}
+
+// Reboot activates the persisted slot and changes the boot ID at once.
 func (c *fakeTalosClient) Reboot(_ context.Context, addr string) error {
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
-	c.f.record("Reboot " + addr)
+	c.f.record(opReboot + " " + addr)
+	if err := c.f.opErr[opReboot]; err != nil {
+		return err
+	}
+	n, err := c.node(addr)
+	if err != nil {
+		return err
+	}
+	if c.f.onReboot != nil {
+		c.f.onReboot(n)
+	}
+	n.active = bytes.Clone(n.persisted)
+	n.bootID += "-rebooted"
 	return nil
 }
 
@@ -265,12 +389,14 @@ type fakeKube struct {
 	cordoned    map[string]bool
 	drain       kubernetes.DrainResult
 	unavailable []string
-	calls       []string
-	newErr      error
+	// apiServerDown names control planes whose kube-apiserver pod is not ready.
+	apiServerDown map[string]bool
+	calls         []string
+	newErr        error
 }
 
 func newFakeKube() *fakeKube {
-	return &fakeKube{nodes: map[string]kubernetes.NodeState{}, cordoned: map[string]bool{}}
+	return &fakeKube{nodes: map[string]kubernetes.NodeState{}, cordoned: map[string]bool{}, apiServerDown: map[string]bool{}}
 }
 
 func (k *fakeKube) New(context.Context, []byte) (kubernetes.Cluster, error) {
@@ -300,6 +426,12 @@ func (k *fakeKube) UnavailableNodes(context.Context) ([]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.unavailable, nil
+}
+
+func (k *fakeKube) APIServerReady(_ context.Context, name string) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return !k.apiServerDown[name], nil
 }
 
 func (k *fakeKube) Cordon(_ context.Context, name string) (bool, error) {

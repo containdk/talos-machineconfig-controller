@@ -21,6 +21,10 @@ metadata:
 spec:
   clusterRef:
     name: cna1-hypervisor0
+  # DiffOnly is the default: the controller reports each node's changes in
+  # status.nodes[].changes and applies nothing. Switch to Reconcile once the
+  # changes are the ones expected.
+  mode: DiffOnly
   sourceRef:
     kind: GitRepository
     name: talos-machineconfig

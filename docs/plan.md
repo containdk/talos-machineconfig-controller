@@ -284,13 +284,17 @@ Rules carried over from the first proposal:
 
 ## 7. Reconciliation and comparison
 
+Talos keeps two `MachineConfig` resources on a node: `v1alpha1`, the active configuration, and `persistent`, the one the node boots with. A try changes only the active one; a staged apply changes only the persistent one. A node is in sync only when both equal the desired configuration.
+
 Per node:
 
-1. Resolve and validate the desired configuration.
-1. Read the node's `MachineConfig` resource through the same parser.
-1. Compare the two parsed documents after normalisation.
-1. If equal, record success and continue.
-1. Otherwise apply in `no-reboot` mode, re-read, verify equality, run the health gate.
+1. Resolve and validate the desired configuration. Validation is the same code `talosctl validate --strict --mode metal` runs.
+1. Read both slots through the same parser and compare each with the desired configuration after normalisation.
+1. If both are equal, record success and continue.
+1. Otherwise, in `DiffOnly` mode, which a new set starts in, record the differing paths and their classes in status and stop. Nothing is applied until an operator sets `Reconcile`. Running a site in `DiffOnly` until every node reports no changes proves that the tree in Git reproduces what the nodes run.
+1. In `Reconcile` mode, ask the node for a dry run first. It runs the validation only the node can do, against its own state, and changes nothing. A rejection pauses the node.
+1. A change Talos can take live is applied in `try` mode with a timeout that covers verification. The node activates it without persisting it, and reverts it by itself when the timer runs out. Once the active slot matches and the node has held healthy for the stabilisation period, the same bytes are committed with a `no-reboot` apply, which persists them and cancels the timer, and the persistent slot is read back. A node that loses its network through a bad change reverts on its own, with nothing needed from the controller.
+1. A change that needs a reboot takes the path in section 9.
 
 Comparison rules, to be fixed in Phase 0:
 
@@ -312,9 +316,9 @@ A topology change can add or remove a node directory, which the other inputs can
 
 A persisted state machine per set, with per-node state.
 
-States: `Pending`, `Preflight`, `AwaitingApproval`, `Applying`, `Draining`, `Staging`, `Rebooting`, `Recovering`, `Verifying`, `Completed`, `Paused`, `Failed`.
+States: `OutOfSync`, `Pending`, `Preflight`, `AwaitingApproval`, `Applying`, `Verifying`, `Committing`, `Draining`, `Staging`, `Rebooting`, `Recovering`, `Completed`, `Paused`, `Failed`.
 
-The non-disruptive path is `Pending`, `Preflight`, `Applying`, `Verifying`, `Completed`. The disruptive path is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `Staging`, `Rebooting`, `Recovering`, `Verifying`, `Completed`. Only the disruptive path cordons, drains or reboots.
+`OutOfSync` is the report of `DiffOnly` mode. The non-disruptive path is `Pending`, `Preflight` with the dry run, `Applying` with the try, `Verifying`, `Committing`, `Completed`. The disruptive path is `Pending`, `Preflight` with the dry run, `AwaitingApproval`, `Draining`, `Staging`, `Rebooting`, `Recovering`, `Verifying`, `Completed`. Only the disruptive path cordons, drains or reboots. A configurable cooldown separates one node's completion from the next node's start.
 
 Node order: control planes last within a cluster, and within each role a stable sort on the node name. The budget is `maxUnavailable` across nodes already unavailable before the rollout plus nodes in progress.
 
@@ -343,6 +347,7 @@ On a hypervisor, draining means moving tenant VMs. An eviction of a KubeVirt vir
 
 1. Preflight again: budget, etcd quorum, no earlier node still unavailable.
 1. Apply in `staged` mode. Talos 1.14 removed `--mode=reboot` precisely so the reboot can be sequenced with cordon and drain, so staged apply followed by an explicit reboot is the only path.
+1. Read the persistent slot back and continue only when it holds the desired configuration, so a reboot never runs on a node whose stage did not land. Check the cordon and every gate once more.
 1. Reboot through the Talos API.
 1. Wait for the API to go away and come back, then verify the node runs the intended configuration by reading it back.
 1. Wait for Kubernetes Node Ready, run the health gate, hold for the stabilisation period.
@@ -352,7 +357,7 @@ A node that does not return within the timeout is re-observed, then the rollout 
 
 ### 9.4. Control planes and the Management Cluster
 
-Control planes are rebooted last, one at a time, only while etcd has quorum with that member down. A Management Cluster with one control-plane node, which is cna1 today, always pauses before rebooting that node and reports why: the controller and the API it needs would go down together, and no self-preservation scheme can demonstrate a safe handoff there. The operator reboots that one node by hand, and the controller verifies it afterwards like any other.
+Control planes are rebooted last, one at a time, only while etcd has quorum with that member down. Learners do not vote and are left out of that arithmetic; a member with an etcd alarm raised counts as unhealthy; and a control plane is verified only when its own `kube-apiserver` pod serves, since node Ready only means the kubelet runs. A Management Cluster with one control-plane node, which is cna1 today, always pauses before rebooting that node and reports why: the controller and the API it needs would go down together, and no self-preservation scheme can demonstrate a safe handoff there. The operator reboots that one node by hand, and the controller verifies it afterwards like any other.
 
 For a Management Cluster with several control planes, the controller prefers to run on a node other than the one it is about to reboot, in the way tuppr's placement policy does, and pauses if it cannot.
 
@@ -412,9 +417,9 @@ Acceptance: a revision change triggers reconciliation, an unresolved token or an
 
 ### Phase 4. Apply and drift detection
 
-Talos client, comparison, `no-reboot` apply, verification, `RebootRequired`, periodic drift detection, both cluster kinds through one controller.
+Talos client with both slots, comparison, `DiffOnly` reporting, the dry run, try, verify and commit, `RebootRequired`, periodic drift detection, both cluster kinds through one controller.
 
-Acceptance: a configuration change reaches a node without a reboot, a no-op reconcile is idempotent, drift is detected within the documented rules, and an error never leads to a reboot.
+Acceptance: a set in `DiffOnly` reports its changes and writes nothing, a configuration change reaches a node without a reboot through a try and a commit, a reverted try is detected, a no-op reconcile is idempotent, drift in either slot is detected within the documented rules, and an error never leads to a reboot.
 
 ### Phase 5. Health-gated rollout
 
@@ -514,6 +519,7 @@ Raised while building the first draft:
 1. A failed apply or stage action fails the node only at the health or reboot timeout. Feeding action errors into `Decide` would shorten that.
 1. bob should build its ISO configurations through compose with the placeholder bundle, tokenize and resolve, so they equal what the controller applies by construction.
 1. Where the controller's `GitRepository` credentials come from, and which namespace holds it.
+1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.
 
 ## 18. Working instructions
 

@@ -33,6 +33,8 @@ composer task ───┘                        machineconfig.yaml (secrets as
 1. The controller resolves the tokens in memory, validates, compares with each node, and applies.
    A change that needs a reboot waits for an approval that names the rollout digest.
 
+A new `MachineConfigSet` starts in `DiffOnly`: it reports what it would change in status and applies nothing until `spec.mode` is set to `Reconcile`.
+
 [docs/architecture.md][architecture] describes the components and the reconcile flow.
 [docs/plan.md][plan] is the agreed design.
 

@@ -7,9 +7,9 @@ import (
 	"github.com/neticdk/go-stdlib/assert"
 )
 
-func TestRebootWaitsForVolumesToDetach(t *testing.T) {
+func TestStagingWaitsForVolumesToDetach(t *testing.T) {
 	in := disruptiveInput()
-	d := decideTwice(t, in) // cordon and drain
+	d := startNode(t, &in) // cordon and drain
 	in.Status = d.Status
 
 	in.Now = in.Now.Add(10 * time.Second)
@@ -25,5 +25,11 @@ func TestRebootWaitsForVolumesToDetach(t *testing.T) {
 	in.Now = in.Now.Add(10 * time.Second)
 	obs(&in, "w1", func(o *Observation) { o.DrainAttachedVolumes, o.DrainDone = nil, true })
 	d = Decide(in)
-	assert.Equal(t, d.Actions, acts(act(ActionApplyStaged, "w1"), act(ActionReboot, "w1")))
+	assert.Equal(t, d.Actions, acts(act(ActionApplyStaged, "w1")))
+
+	in.Status = d.Status
+	in.Now = in.Now.Add(10 * time.Second)
+	in.Nodes["w1"] = staged(in.Nodes["w1"])
+	d = Decide(in)
+	assert.Equal(t, d.Actions, acts(act(ActionReboot, "w1")))
 }

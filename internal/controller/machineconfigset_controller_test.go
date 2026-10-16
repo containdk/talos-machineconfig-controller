@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/diff"
 	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
 	"github.com/containdk/talos-machineconfig-controller/internal/source"
@@ -73,9 +76,10 @@ func newFixture(t *testing.T) *fixture {
 		now:     time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC),
 	}
 	f.fetcher.set("rev1", f.nodes)
-	// Both nodes start in sync.
-	f.talos.nodes[cpAddr] = &fakeTalosNode{config: []byte("resolved:cfg-cp1"), bootID: "boot-cp1", etcdHealthy: true}
-	f.talos.nodes[workerAddr] = &fakeTalosNode{config: []byte("resolved:cfg-w1"), bootID: "boot-w1"}
+	// Both nodes start in sync, in both slots.
+	f.talos.nodes[cpAddr] = syncedNode("resolved:cfg-cp1", "boot-cp1")
+	f.talos.nodes[cpAddr].etcdHealthy = true
+	f.talos.nodes[workerAddr] = syncedNode("resolved:cfg-w1", "boot-w1")
 	f.talos.members = []talos.EtcdMember{{ID: 1, Hostname: "cp1"}}
 
 	f.create(&corev1.Secret{
@@ -179,6 +183,22 @@ func (f *fixture) updateSet(mutate func(*v1alpha1.MachineConfigSet)) {
 	require.NoError(f.t, k8sClient.Update(f.ctx, set))
 }
 
+// setMode switches spec.mode, which is DiffOnly unless set.
+func (f *fixture) setMode(m v1alpha1.ConfigMode) {
+	f.t.Helper()
+	f.updateSet(func(s *v1alpha1.MachineConfigSet) { s.Spec.Mode = m })
+}
+
+// nodeStatus returns the status of one node, or nil.
+func nodeStatus(set *v1alpha1.MachineConfigSet, name string) *v1alpha1.NodeStatus {
+	for i := range set.Status.Nodes {
+		if set.Status.Nodes[i].Name == name {
+			return &set.Status.Nodes[i]
+		}
+	}
+	return nil
+}
+
 func (f *fixture) setStatus(mutate func(*v1alpha1.MachineConfigSetStatus)) {
 	f.t.Helper()
 	set := f.get(setName)
@@ -250,15 +270,25 @@ func TestReconcileObservesAndPassesInput(t *testing.T) {
 	cp := in.Nodes["cp1"]
 	assert.True(t, cp.TalosReachable)
 	assert.True(t, cp.InSync)
+	assert.True(t, cp.PersistedInSync)
+	assert.Nil(t, cp.Changes)
+	assert.Equal(t, cp.ChangeCount, 0)
 	assert.True(t, cp.TalosHealthy)
 	assert.True(t, cp.EtcdMember)
 	assert.True(t, cp.EtcdHealthy)
+	assert.False(t, cp.EtcdLearner)
 	assert.True(t, cp.KubeReady)
+	assert.True(t, cp.APIServerReady)
 	assert.Equal(t, cp.BootID, "boot-cp1")
 
 	w := in.Nodes["w1"]
 	assert.False(t, w.TalosReachable)
 	assert.False(t, w.InSync)
+	assert.False(t, w.PersistedInSync)
+	assert.False(t, w.APIServerReady, "only control planes are checked for an API server")
+
+	// spec.mode is passed as it is; the CRD default is DiffOnly.
+	assert.Equal(t, in.Mode, v1alpha1.ModeDiffOnly)
 
 	assert.Equal(t, in.Cluster.EtcdMembers, 1)
 	assert.Equal(t, in.Cluster.EtcdHealthyMembers, 1)
@@ -284,14 +314,121 @@ func TestNeedsRebootObserved(t *testing.T) {
 	w := f.decide.last().Nodes["w1"]
 	assert.True(t, w.TalosReachable)
 	assert.False(t, w.InSync)
+	assert.False(t, w.PersistedInSync)
 	assert.True(t, w.NeedsReboot)
 	assert.Equal(t, w.RebootPaths, []string{"machine.install.disk"})
+	assert.Equal(t, w.Changes, []v1alpha1.ConfigChange{{Path: "machine.install.disk", Class: "Reboot"}})
+	assert.Equal(t, w.ChangeCount, 1)
+}
+
+func TestPersistedSlotObserved(t *testing.T) {
+	f := newFixture(t)
+	// Active matches, persisted does not: a try in flight, or a commit that never landed.
+	f.talos.nodes[workerAddr].persisted = []byte("old")
+
+	f.mustReconcile()
+	w := f.decide.last().Nodes["w1"]
+	assert.True(t, w.TalosReachable)
+	assert.True(t, w.InSync)
+	assert.False(t, w.PersistedInSync)
+	assert.Nil(t, w.Changes, "changes describe the active slot")
+
+	// No persisted configuration at all, as in maintenance mode.
+	f.talos.nodes[workerAddr].persisted = nil
+	f.mustReconcile()
+	w = f.decide.last().Nodes["w1"]
+	assert.True(t, w.TalosReachable)
+	assert.True(t, w.InSync)
+	assert.False(t, w.PersistedInSync)
+
+	// Staged: persisted matches, active does not.
+	f.talos.nodes[workerAddr].active = []byte("old")
+	f.talos.nodes[workerAddr].persisted = []byte("resolved:cfg-w1")
+	f.mustReconcile()
+	w = f.decide.last().Nodes["w1"]
+	assert.False(t, w.InSync)
+	assert.True(t, w.PersistedInSync)
+	assert.Equal(t, w.ChangeCount, 1)
+}
+
+func TestChangesCappedInObservation(t *testing.T) {
+	f := newFixture(t)
+	f.talos.nodes[workerAddr].set([]byte("old"))
+	f.r.Compare = func(desired, actual []byte) (diff.Result, error) {
+		if bytes.Equal(desired, actual) {
+			return diff.Result{}, nil
+		}
+		var res diff.Result
+		for i := range 40 {
+			res.Changes = append(res.Changes, diff.Change{Path: fmt.Sprintf("machine.files[%d]", i), Class: diff.Live})
+		}
+		return res, nil
+	}
+
+	f.mustReconcile()
+	w := f.decide.last().Nodes["w1"]
+	assert.Len(t, w.Changes, maxChanges)
+	assert.Equal(t, w.ChangeCount, 40)
+	assert.Equal(t, w.Changes[0].Path, "machine.files[0]")
+}
+
+func TestEtcdLearnerLeftOutOfCounts(t *testing.T) {
+	f := newFixture(t)
+	f.nodes[1] = machineconfig.NodeConfig{Node: machineconfig.Node{Name: "cp2", Role: machineconfig.RoleControlPlane, Address: workerAddr}, Tokenized: []byte("cfg-cp2")}
+	f.fetcher.set("rev1", f.nodes)
+	f.talos.nodes[workerAddr] = syncedNode("resolved:cfg-cp2", "boot-cp2")
+	f.talos.nodes[workerAddr].etcdHealthy = true
+	f.talos.members = []talos.EtcdMember{{ID: 1, Hostname: "cp1"}, {ID: 2, Hostname: "cp2", Learner: true}}
+
+	f.mustReconcile()
+	in := f.decide.last()
+	assert.True(t, in.Nodes["cp2"].EtcdLearner)
+	assert.False(t, in.Nodes["cp1"].EtcdLearner)
+	assert.Equal(t, in.Cluster.EtcdMembers, 1, "a learner does not vote")
+	assert.Equal(t, in.Cluster.EtcdHealthyMembers, 1)
+
+	// Promoted: it votes, and counts as unhealthy when its member is.
+	f.talos.members = []talos.EtcdMember{{ID: 1, Hostname: "cp1"}, {ID: 2, Hostname: "cp2"}}
+	f.talos.nodes[workerAddr].etcdHealthy = false
+	f.mustReconcile()
+	in = f.decide.last()
+	assert.False(t, in.Nodes["cp2"].EtcdLearner)
+	assert.Equal(t, in.Cluster.EtcdMembers, 2)
+	assert.Equal(t, in.Cluster.EtcdHealthyMembers, 1)
+}
+
+func TestAPIServerReadyObserved(t *testing.T) {
+	t.Run("pod not ready", func(t *testing.T) {
+		f := newFixture(t)
+		f.kube.apiServerDown["cp1"] = true
+		f.mustReconcile()
+		cp := f.decide.last().Nodes["cp1"]
+		assert.True(t, cp.KubeReady)
+		assert.False(t, cp.APIServerReady)
+	})
+
+	t.Run("kubernetes api unavailable", func(t *testing.T) {
+		f := newFixture(t)
+		f.kube.newErr = errors.New("no kubeconfig")
+		f.mustReconcile()
+		cp := f.decide.last().Nodes["cp1"]
+		assert.True(t, cp.TalosReachable)
+		assert.False(t, cp.KubeReady)
+		assert.False(t, cp.APIServerReady)
+	})
+}
+
+func TestModePassedToDecide(t *testing.T) {
+	f := newFixture(t)
+	f.setMode(v1alpha1.ModeReconcile)
+	f.mustReconcile()
+	assert.Equal(t, f.decide.last().Mode, v1alpha1.ModeReconcile)
 }
 
 func TestStatusPatchedBeforeActions(t *testing.T) {
 	f := newFixture(t)
-	f.talos.nodes[workerAddr].config = []byte("old")
-	f.decide.answer = progressing(rollout.Action{Type: rollout.ActionApplyNoReboot, Node: "w1"})
+	f.talos.nodes[workerAddr].set([]byte("old"))
+	f.decide.answer = progressing(rollout.Action{Type: rollout.ActionCommit, Node: "w1"})
 
 	var seen *v1alpha1.RolloutStatus
 	f.talos.onApply = func() {
@@ -304,7 +441,93 @@ func TestStatusPatchedBeforeActions(t *testing.T) {
 	assert.Equal(t, seen.Phase, v1alpha1.RolloutProgressing)
 	assert.Equal(t, seen.Digest, f.desiredDigest())
 	assert.Contains(t, f.talos.callLog(), "Apply 10.0.0.2 NoReboot")
-	assert.Equal(t, string(f.talos.nodes[workerAddr].config), "resolved:cfg-w1")
+	w := f.talos.node(workerAddr)
+	assert.Equal(t, string(w.active), "resolved:cfg-w1")
+	assert.Equal(t, string(w.persisted), "resolved:cfg-w1")
+}
+
+// withLastAction answers like progressing, with w1's LastAction set as Decide
+// does before it emits the action.
+func withLastAction(t rollout.ActionType, actions ...rollout.Action) func(rollout.Input) rollout.Decision {
+	return func(in rollout.Input) rollout.Decision {
+		d := progressing(actions...)(in)
+		d.Status.Nodes[1].Phase = v1alpha1.NodePreflight
+		d.Status.Nodes[1].LastAction = &v1alpha1.NodeAction{Type: string(t), Attempt: 1, IssuedAt: metav1.NewTime(in.Now)}
+		return d
+	}
+}
+
+func TestTalosActions(t *testing.T) {
+	t.Run("dry run changes nothing and is acknowledged", func(t *testing.T) {
+		f := newFixture(t)
+		f.talos.nodes[workerAddr].set([]byte("old"))
+		f.decide.answer = withLastAction(rollout.ActionDryRun, rollout.Action{Type: rollout.ActionDryRun, Node: "w1"})
+
+		f.mustReconcile()
+		assert.Equal(t, f.talos.callLog(), []string{"DryRun 10.0.0.2"})
+		w := f.talos.node(workerAddr)
+		assert.Equal(t, string(w.active), "old")
+		assert.Equal(t, string(w.persisted), "old")
+		la := nodeStatus(f.get(setName), "w1").LastAction
+		require.NotNil(t, la)
+		assert.True(t, la.Acknowledged)
+		assert.Empty(t, la.Error)
+	})
+
+	t.Run("rejected dry run is recorded unacknowledged", func(t *testing.T) {
+		f := newFixture(t)
+		f.talos.nodes[workerAddr].set([]byte("old"))
+		f.talos.failOp(opDryRun, fmt.Errorf("%w: node 10.0.0.2: apply configuration: InvalidArgument: machine.network: field invalid", talos.ErrRejected))
+		f.decide.answer = withLastAction(rollout.ActionDryRun, rollout.Action{Type: rollout.ActionDryRun, Node: "w1"})
+
+		res := f.mustReconcile()
+		assert.Equal(t, res.RequeueAfter, actionRetryInterval)
+		la := nodeStatus(f.get(setName), "w1").LastAction
+		require.NotNil(t, la)
+		assert.False(t, la.Acknowledged)
+		assert.Contains(t, la.Error, "configuration rejected by the node")
+		assert.Contains(t, la.Error, "machine.network")
+		assert.True(t, hasEvent(f.events(), "Warning ActionFailed DryRun on w1 failed: configuration rejected by the node"))
+	})
+
+	t.Run("try sets the active slot only", func(t *testing.T) {
+		f := newFixture(t)
+		f.talos.nodes[workerAddr].set([]byte("old"))
+		f.decide.answer = withLastAction(rollout.ActionApplyTry, rollout.Action{Type: rollout.ActionApplyTry, Node: "w1", TryTimeout: 5 * time.Minute})
+
+		f.mustReconcile()
+		assert.Equal(t, f.talos.callLog(), []string{"ApplyTry 10.0.0.2"})
+		w := f.talos.node(workerAddr)
+		assert.Equal(t, string(w.active), "resolved:cfg-w1")
+		assert.Equal(t, string(w.persisted), "old")
+		assert.True(t, nodeStatus(f.get(setName), "w1").LastAction.Acknowledged)
+
+		f.talos.revert(workerAddr)
+		assert.Equal(t, string(f.talos.node(workerAddr).active), "old")
+	})
+
+	t.Run("try without a timeout is refused", func(t *testing.T) {
+		f := newFixture(t)
+		f.talos.nodes[workerAddr].set([]byte("old"))
+		f.decide.answer = withLastAction(rollout.ActionApplyTry, rollout.Action{Type: rollout.ActionApplyTry, Node: "w1"})
+
+		f.mustReconcile()
+		assert.Equal(t, string(f.talos.node(workerAddr).active), "old")
+		assert.False(t, nodeStatus(f.get(setName), "w1").LastAction.Acknowledged)
+	})
+
+	t.Run("staged sets the persisted slot only", func(t *testing.T) {
+		f := newFixture(t)
+		f.talos.nodes[workerAddr].set([]byte("old"))
+		f.decide.answer = withLastAction(rollout.ActionApplyStaged, rollout.Action{Type: rollout.ActionApplyStaged, Node: "w1"})
+
+		f.mustReconcile()
+		assert.Equal(t, f.talos.callLog(), []string{"Apply 10.0.0.2 Staged"})
+		w := f.talos.node(workerAddr)
+		assert.Equal(t, string(w.active), "old")
+		assert.Equal(t, string(w.persisted), "resolved:cfg-w1")
+		assert.True(t, nodeStatus(f.get(setName), "w1").LastAction.Acknowledged)
+	})
 }
 
 func TestActionsStopAtFirstError(t *testing.T) {

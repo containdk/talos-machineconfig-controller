@@ -8,14 +8,22 @@ import (
 	"github.com/neticdk/go-stdlib/require"
 )
 
-// decideTwice starts the rollout and returns the decision for the first node step.
-func decideTwice(t *testing.T, in Input) Decision {
+// startNode starts the rollout, runs and acknowledges the first node's dry run,
+// and returns the decision that follows, in which the node meets its gates.
+// in is left ready to continue from that decision's status.
+func startNode(t *testing.T, in *Input) Decision {
 	t.Helper()
-	start := Decide(in)
-	require.Equal(t, start.Actions, acts(act(ActionPin, "")))
-	in.Status = start.Status
+	d := Decide(*in)
+	require.Equal(t, d.Actions, acts(act(ActionPin, "")))
+	in.Status = d.Status
 	in.Now = in.Now.Add(5 * time.Second)
-	return Decide(in)
+	d = Decide(*in)
+	require.Len(t, d.Actions, 1)
+	require.Equal(t, d.Actions[0].Type, ActionDryRun)
+	in.Status = *d.Status.DeepCopy()
+	ackDryRuns(&in.Status)
+	in.Now = in.Now.Add(5 * time.Second)
+	return Decide(*in)
 }
 
 func TestDisruptiveStepsRequireEtcdQuorum(t *testing.T) {
@@ -74,11 +82,23 @@ func TestDisruptiveStepsRequireEtcdQuorum(t *testing.T) {
 			},
 			wantDrain: true,
 		},
+		{
+			name: "learner may reboot because it holds no vote",
+			in: func() Input {
+				o := etcd(needsReboot("machine.kernel.args"))
+				o.EtcdLearner = true
+				in := newInput([]DesiredNode{controlPlane("cp1")}, map[string]Observation{"cp1": o})
+				in.ApprovedDigest, in.Cluster.HoldsLease = digestA, true
+				in.Cluster.EtcdMembers, in.Cluster.EtcdHealthyMembers = 3, 2
+				return in
+			},
+			wantDrain: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			in := tt.in()
-			d := decideTwice(t, in)
+			d := startNode(t, &in)
 			name := in.Desired.Nodes[0].Name
 			if tt.wantDrain {
 				assert.Equal(t, d.Actions, acts(act(ActionCordon, name), act(ActionDrainStep, name)))
