@@ -260,7 +260,10 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	// status, including the intent in LastAction, is persisted before the
 	// actions run; rebooting decides from observation whether they happened.
 	n.BootID = obs.BootID
+	// A node back here from an unacknowledged reboot carries that attempt.
+	last := n.LastAction
 	d.setPhase(n, v1alpha1.NodeRebooting)
+	n.LastAction = last
 	d.issue(n, ActionReboot)
 	d.event(false, ReasonNodeRebooting, fmt.Sprintf("staged the configuration on node %s and rebooted it", n.Name))
 	d.setMessage(n, "rebooting")
@@ -279,11 +282,16 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 		return true
 	}
 	if d.mayReissueReboot(n, obs, ok) {
-		d.issue(n, ActionReboot)
+		// Back through Draining rather than rebooting from here: the drain,
+		// volume detachment, approval, lease, budget, etcd quorum and controller
+		// node checks may all have changed since the first reboot passed them.
+		// The record of the first attempt is kept, so the attempt cap holds.
+		last := n.LastAction
 		d.event(true, ReasonRebootReissued, fmt.Sprintf(
-			"node %s still runs its pre-reboot boot and Talos never accepted the reboot; staging and rebooting again", n.Name))
-		d.setMessage(n, fmt.Sprintf("rebooting again, attempt %d of %d", n.LastAction.Attempt, maxRebootAttempts))
-		d.requeue = requeueFast
+			"node %s still runs its pre-reboot boot and Talos never accepted the reboot; draining and checking every gate before rebooting again", n.Name))
+		d.toDraining(n, obs)
+		n.LastAction = last
+		d.setMessage(n, "the reboot never reached the node; draining and checking every gate before rebooting again")
 		return false
 	}
 	if d.since(n.PhaseStartTime) >= d.t.rebootTimeout {

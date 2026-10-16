@@ -189,6 +189,7 @@ Each node records its last Talos action in `status.nodes[].lastAction`: the type
 The node's own state decides what happened.
 A live apply is idempotent, so it is issued again while the node is not in sync, at most three times, 15 seconds apart.
 A stage and reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
+Even then the node goes back to Draining rather than rebooting directly, so the drain, volume detachment, approval, lease, budget, etcd quorum and controller-node checks all run again before the second reboot.
 An acknowledged reboot is never issued again.
 
 **Consequences.**
