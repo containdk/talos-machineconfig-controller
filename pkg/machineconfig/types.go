@@ -74,5 +74,11 @@ type ComposeOptions struct {
 	Patches [][]byte
 }
 
-// ErrUnresolvedToken is returned when a token remains after resolution.
-var ErrUnresolvedToken = errors.New("unresolved token in machine configuration")
+var (
+	// ErrUnresolvedToken is returned when a token remains after resolution.
+	ErrUnresolvedToken = errors.New("unresolved token in machine configuration")
+	// ErrResolvedInvalid is returned when the resolved configuration fails
+	// validation. The error never carries the validator's message, which can
+	// quote a secret value.
+	ErrResolvedInvalid = errors.New("the resolved machine configuration fails validation")
+)

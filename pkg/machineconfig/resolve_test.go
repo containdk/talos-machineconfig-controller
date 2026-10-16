@@ -88,6 +88,13 @@ func TestResolveErrorsCarryNoSecret(t *testing.T) {
 	realSecrets := testRealBundle(t)
 	leaves := bundleLeaves(t, realSecrets)
 	base := tokenizedWorker(t)
+	// The v1alpha1 validator quotes cluster.network.dnsDomain when it rejects it.
+	// Only the legacy contract carries the domain in that document.
+	legacyComposed, err := Compose(composeOpts(RoleWorker, "v1.12", PlaceholderSecrets(), testPatches))
+	require.NoError(t, err)
+	legacy, err := Tokenize(legacyComposed)
+	require.NoError(t, err)
+	require.Contains(t, string(legacy), "dnsDomain: cluster.local")
 
 	tests := []struct {
 		name      string
@@ -97,6 +104,11 @@ func TestResolveErrorsCarryNoSecret(t *testing.T) {
 		{
 			name:      "invalid value after resolution",
 			tokenized: strings.Replace(base, "endpoint: https://10.0.0.10:6443", "endpoint: ${bootstrap-secret:ext.token}", 1),
+			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: testBootstrapSecrets},
+		},
+		{
+			name:      "invalid DNS domain from a bootstrap secret",
+			tokenized: strings.Replace(string(legacy), "dnsDomain: cluster.local", "dnsDomain: ${bootstrap-secret:ext.token}..invalid", 1),
 			secrets:   Secrets{TalosSecrets: realSecrets, BootstrapSecrets: testBootstrapSecrets},
 		},
 		{
@@ -123,6 +135,7 @@ func TestResolveErrorsCarryNoSecret(t *testing.T) {
 				assert.NotContains(t, err.Error(), v, "bundle value %s", path)
 			}
 			assert.NotContains(t, err.Error(), "plain-token-value")
+			assert.NotContains(t, err.Error(), "s3cr3t")
 		})
 	}
 }

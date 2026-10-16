@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
 	"github.com/siderolabs/talos/pkg/machinery/config/encoder"
@@ -67,8 +69,12 @@ func Resolve(tokenized []byte, s Secrets) ([]byte, error) {
 		return nil, err
 	}
 
+	used := map[string]bool{}
 	for _, doc := range docs {
 		if err := walkScalars(doc, func(n *yaml.Node) error {
+			for _, m := range bootstrapSecretToken.FindAllStringSubmatch(n.Value, -1) {
+				used[m[1]+"."+m[2]] = true
+			}
 			return substituteBootstrap(n, bootstrap)
 		}); err != nil {
 			return nil, err
@@ -94,9 +100,23 @@ func Resolve(tokenized []byte, s Secrets) ([]byte, error) {
 		return nil, errors.New("the resolved machine configuration does not load; validate the tokenized form for the cause")
 	}
 	if _, err := cfg.ValidateAsClient(metalMode{}, validation.WithLocal(), validation.WithStrict()); err != nil {
-		return nil, fmt.Errorf("validating the resolved machine configuration: %w", err)
+		// Talos validators quote the rejected value, which is now a secret, so
+		// the message is dropped. The token names point at where to look.
+		return nil, resolvedInvalidError(used)
 	}
 	return cfg.EncodeBytes(encoder.WithComments(encoder.CommentsDisabled))
+}
+
+func resolvedInvalidError(used map[string]bool) error {
+	if len(used) == 0 {
+		return fmt.Errorf("%w; no bootstrap secret was substituted, so check the talos-secrets.yaml bundle", ErrResolvedInvalid)
+	}
+	names := make([]string, 0, len(used))
+	for n := range used {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return fmt.Errorf("%w; check the bootstrap secrets substituted into it: %s", ErrResolvedInvalid, strings.Join(names, ", "))
 }
 
 func substituteBootstrap(n *yaml.Node, secrets map[string]map[string]string) error {
