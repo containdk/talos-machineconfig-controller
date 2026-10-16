@@ -181,6 +181,9 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 		if len(obs.DrainBlockedBy) > 0 {
 			blocked += "; blocked by " + strings.Join(obs.DrainBlockedBy, ", ")
 		}
+		if len(obs.DrainAttachedVolumes) > 0 {
+			blocked += "; waiting for volumes to detach: " + strings.Join(obs.DrainAttachedVolumes, ", ")
+		}
 		if timedOut {
 			return d.fail(n, fmt.Sprintf("drain did not finish within %s%s", d.t.drainTimeout, blocked))
 		}

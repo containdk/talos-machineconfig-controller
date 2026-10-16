@@ -61,6 +61,9 @@ type Observation struct {
 	DrainDone      bool
 	DrainBlockedBy []string
 	DrainMigrating []string
+	// DrainAttachedVolumes are volumes still attached after the pods left.
+	// DrainDone stays false until they detach.
+	DrainAttachedVolumes []string
 
 	// EtcdMember is true for control-plane nodes; EtcdHealthy only means anything then.
 	EtcdMember  bool

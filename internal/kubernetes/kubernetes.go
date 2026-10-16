@@ -27,7 +27,10 @@ type DrainResult struct {
 	// Migrating names KubeVirt virt-launcher pods whose eviction started a live
 	// migration. They count in Remaining but are not blocked.
 	Migrating []string
-	// Done is true when no pod that must leave remains.
+	// AttachedVolumes names volumes still attached to the node once its pods have
+	// left, other than those of pods that stay. A reboot waits for them to detach.
+	AttachedVolumes []string
+	// Done is true when no pod that must leave remains and no such volume is attached.
 	Done bool
 }
 

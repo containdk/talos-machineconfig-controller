@@ -75,6 +75,7 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 		r.mu.Lock()
 		if d, found := r.drains[nodeKey{setKey, n.Node.Name}]; found {
 			o.DrainDone, o.DrainBlockedBy, o.DrainMigrating = d.Done, d.BlockedBy, d.Migrating
+			o.DrainAttachedVolumes = d.AttachedVolumes
 		}
 		r.mu.Unlock()
 		obs.Nodes[n.Node.Name] = o
