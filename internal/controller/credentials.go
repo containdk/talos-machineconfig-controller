@@ -115,9 +115,15 @@ func secretKey(ctx context.Context, c client.Reader, namespace, name, key string
 // clientCache keeps one Talos client and one Kubernetes cluster per TalosCluster.
 // Talos clients hold gRPC connections, so a replaced one is closed.
 type clientCache struct {
-	mu    sync.Mutex
-	talos map[types.NamespacedName]talosEntry
-	kube  map[types.NamespacedName]kubeEntry
+	mu      sync.Mutex
+	talos   map[types.NamespacedName]talosEntry
+	kube    map[types.NamespacedName]kubeEntry
+	readers map[types.NamespacedName]readerEntry
+}
+
+type readerEntry struct {
+	version string
+	reader  client.Reader
 }
 
 type talosEntry struct {
@@ -168,6 +174,25 @@ func (c *clientCache) kubeCluster(ctx context.Context, f kubernetes.Factory, key
 	return kc, nil
 }
 
+// reader returns the cached reader of the cluster's own kinds, for the upgrade
+// holds. It is keyed like the Kubernetes cluster, on the kubeconfig version.
+func (c *clientCache) reader(ctx context.Context, f ReaderFactory, key types.NamespacedName, cr *credentials) (client.Reader, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.readers == nil {
+		c.readers = map[types.NamespacedName]readerEntry{}
+	}
+	if e, ok := c.readers[key]; ok && e.version == cr.KubeVersion {
+		return e.reader, nil
+	}
+	rd, err := f.New(ctx, cr.Kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	c.readers[key] = readerEntry{version: cr.KubeVersion, reader: rd}
+	return rd, nil
+}
+
 // forget drops and closes the clients of a deleted TalosCluster.
 func (c *clientCache) forget(key types.NamespacedName) {
 	c.mu.Lock()
@@ -177,4 +202,5 @@ func (c *clientCache) forget(key types.NamespacedName) {
 		delete(c.talos, key)
 	}
 	delete(c.kube, key)
+	delete(c.readers, key)
 }

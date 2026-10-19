@@ -28,7 +28,10 @@ const (
 	MethodHealth          Method = "Health"
 	MethodEtcdMembers     Method = "EtcdMembers"
 	MethodEtcdHealthy     Method = "EtcdHealthy"
-	MethodClose           Method = "Close"
+	// MethodEtcdForfeitLeadership is recorded for every forfeit, whether or not the member led.
+	MethodEtcdForfeitLeadership Method = "EtcdForfeitLeadership"
+	MethodVersion               Method = "Version"
+	MethodClose                 Method = "Close"
 )
 
 // Node is the state of one fake node. The zero value is a reachable node.
@@ -59,6 +62,11 @@ type Node struct {
 	Learner   bool
 	Hostname  string
 	MemberID  uint64
+	// Forfeits counts the EtcdForfeitLeadership calls the member answered.
+	Forfeits int
+
+	// Version is the Talos version tag the node reports, such as v1.14.1.
+	Version string
 
 	Unreachable bool
 	// Rebooting is set by Reboot and cleared by CompleteReboot.
@@ -616,6 +624,38 @@ func (c *client) EtcdHealthy(ctx context.Context, node string) (bool, error) {
 	}
 
 	return n.EtcdHealthy && !n.EtcdAlarm, nil
+}
+
+// EtcdForfeitLeadership counts the call on the member. As in Talos, a
+// member that does not lead answers without error; a worker refuses.
+func (c *client) EtcdForfeitLeadership(ctx context.Context, node string) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodEtcdForfeitLeadership, Node: node})
+	if err != nil {
+		return err
+	}
+
+	if !n.EtcdMember {
+		return fmt.Errorf("node %s: etcd is not running on a worker", node)
+	}
+
+	n.Forfeits++
+
+	return nil
+}
+
+func (c *client) Version(ctx context.Context, node string) (string, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodVersion, Node: node})
+	if err != nil {
+		return "", err
+	}
+
+	return n.Version, nil
 }
 
 func (c *client) Close() error {

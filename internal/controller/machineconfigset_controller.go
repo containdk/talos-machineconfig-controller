@@ -45,6 +45,7 @@ import (
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=volumeattachments,verbs=list
+// +kubebuilder:rbac:groups=tuppr.home-operations.com,resources=talosupgrades;kubernetesupgrades,verbs=get;list;watch
 
 const (
 	defaultInterval = 10 * time.Minute
@@ -71,6 +72,7 @@ const (
 	ReasonTalosClientFailed    = "TalosClientFailed"
 	reasonBreakGlassApproval   = "BreakGlassApproval"
 	reasonActionFailed         = "ActionFailed"
+	reasonEtcdForfeited        = "EtcdLeadershipForfeited"
 	reasonWaitingForRollout    = "WaitingForRollout"
 	eventActionReconcile       = "Reconcile"
 )
@@ -86,11 +88,15 @@ type MachineConfigSetReconciler struct {
 	Snapshots  source.SnapshotStore
 	Talos      talos.Factory
 	Kubernetes kubernetes.Factory
+	// Readers lists the tuppr upgrades of a target cluster. Defaults to
+	// NewReaderFactory(APIReader).
+	Readers ReaderFactory
 
 	// The pure functions, replaceable in tests. Nil means the real one.
 	LoadDir func(fsys fs.FS, dir string) ([]machineconfig.NodeConfig, error)
 	Resolve func(tokenized []byte, s machineconfig.Secrets) ([]byte, error)
 	Digest  func(cfg []byte) (string, error)
+	Version func(cfg []byte) (string, error)
 	Compare func(desired, actual []byte) (diff.Result, error)
 	Decide  func(in rollout.Input) rollout.Decision
 
@@ -131,6 +137,9 @@ func (r *MachineConfigSetReconciler) init() {
 		if r.Digest == nil {
 			r.Digest = machineconfig.Digest
 		}
+		if r.Version == nil {
+			r.Version = machineconfig.TalosVersion
+		}
 		if r.Compare == nil {
 			r.Compare = diff.Compare
 		}
@@ -142,6 +151,9 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.APIReader == nil {
 			r.APIReader = r.Client
+		}
+		if r.Readers == nil {
+			r.Readers = NewReaderFactory(r.APIReader)
 		}
 		if r.LeaseDuration == 0 {
 			r.LeaseDuration = DefaultLeaseDuration
@@ -429,12 +441,17 @@ func (r *MachineConfigSetReconciler) resolve(ds *desiredState, secrets machineco
 		if err != nil {
 			return nil, invalidConfig(ds.Revision, n.Node.Name, err)
 		}
+		version, err := r.Version(resolved)
+		if err != nil {
+			return nil, invalidConfig(ds.Revision, n.Node.Name, err)
+		}
 		ds.Resolved[n.Node.Name] = resolved
 		ds.Desired.Nodes = append(ds.Desired.Nodes, rollout.DesiredNode{
-			Name:    n.Node.Name,
-			Address: n.Node.Address,
-			Role:    string(n.Node.Role),
-			Digest:  digest,
+			Name:         n.Node.Name,
+			Address:      n.Node.Address,
+			Role:         string(n.Node.Role),
+			Digest:       digest,
+			TalosVersion: version,
 		})
 	}
 	ds.Desired.Digest = RolloutDigest(ds.Desired.Nodes)

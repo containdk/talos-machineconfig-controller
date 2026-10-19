@@ -194,6 +194,8 @@ func TestClientUnreachableNode(t *testing.T) {
 		{name: "Health", call: func(ctx context.Context) error { _, err := c.Health(ctx, addr); return err }},
 		{name: "EtcdMembers", call: func(ctx context.Context) error { _, err := c.EtcdMembers(ctx, addr); return err }},
 		{name: "EtcdHealthy", call: func(ctx context.Context) error { _, err := c.EtcdHealthy(ctx, addr); return err }},
+		{name: "EtcdForfeitLeadership", call: func(ctx context.Context) error { return c.EtcdForfeitLeadership(ctx, addr) }},
+		{name: "Version", call: func(ctx context.Context) error { _, err := c.Version(ctx, addr); return err }},
 	}
 
 	for _, tt := range calls {
@@ -423,6 +425,35 @@ func TestApplyResult(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, applyResult(tt.in), tt.want)
+		})
+	}
+}
+
+func TestVersionTag(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      []*machineapi.Version
+		want    string
+		wantErr bool
+	}{
+		{name: "tag", in: []*machineapi.Version{{Version: &machineapi.VersionInfo{Tag: "v1.14.1"}}}, want: "v1.14.1"},
+		{name: "first message wins", in: []*machineapi.Version{{Version: &machineapi.VersionInfo{Tag: " v1.13.5 "}}, {Version: &machineapi.VersionInfo{Tag: "v1.14.1"}}}, want: "v1.13.5"},
+		{name: "no messages", wantErr: true},
+		{name: "no version", in: []*machineapi.Version{{}}, wantErr: true},
+		{name: "empty tag", in: []*machineapi.Version{{Version: &machineapi.VersionInfo{}}}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := versionTag(tt.in)
+			if tt.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, got, tt.want)
 		})
 	}
 }

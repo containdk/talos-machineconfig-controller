@@ -138,6 +138,24 @@ type fakeTalosNode struct {
 	bootID      string
 	unreachable bool
 	etcdHealthy bool
+	// version is the Talos version the node reports; empty is unknown.
+	version string
+	// forfeits counts the EtcdForfeitLeadership calls the node answered.
+	forfeits int
+}
+
+// fakeVersion returns the version named by a "talos=vX.Y.Z" word in the
+// resolved configuration, or "" when it names none. "badversion" fails.
+func fakeVersion(resolved []byte) (string, error) {
+	if bytes.Contains(resolved, []byte("badversion")) {
+		return "", errors.New("the machine configuration does not load")
+	}
+	for _, word := range bytes.Fields(resolved) {
+		if v, ok := bytes.CutPrefix(word, []byte("talos=")); ok {
+			return string(v), nil
+		}
+	}
+	return "", nil
 }
 
 // syncedNode is a reachable node running cfg in both slots.
@@ -154,9 +172,10 @@ func (n *fakeTalosNode) set(cfg []byte) {
 
 // Fake operations, as the call log and opErr name them.
 const (
-	opDryRun = "DryRun"
-	opTry    = "ApplyTry"
-	opReboot = "Reboot"
+	opDryRun  = "DryRun"
+	opTry     = "ApplyTry"
+	opReboot  = "Reboot"
+	opForfeit = "EtcdForfeitLeadership"
 )
 
 type fakeTalos struct {
@@ -164,8 +183,12 @@ type fakeTalos struct {
 	nodes   map[string]*fakeTalosNode
 	members []talos.EtcdMember
 	// calls logs every write: "DryRun <addr>", "ApplyTry <addr>",
-	// "Apply <addr> NoReboot", "Apply <addr> Staged" and "Reboot <addr>".
+	// "Apply <addr> NoReboot", "Apply <addr> Staged", "Reboot <addr>" and
+	// "EtcdForfeitLeadership <addr>".
 	calls []string
+	// applyDeadline is the context deadline of the last Apply that was not a
+	// dry run, nil when its context had none.
+	applyDeadline *time.Time
 	// applyErr fails every Apply and ApplyTry. opErr fails one operation,
 	// keyed by opDryRun, opTry or the talos.ApplyMode as a string.
 	applyErr error
@@ -226,7 +249,17 @@ func (f *fakeTalos) node(addr string) fakeTalosNode {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := f.nodes[addr]
-	return fakeTalosNode{active: bytes.Clone(n.active), persisted: bytes.Clone(n.persisted), bootID: n.bootID, unreachable: n.unreachable, etcdHealthy: n.etcdHealthy}
+	return fakeTalosNode{
+		active: bytes.Clone(n.active), persisted: bytes.Clone(n.persisted), bootID: n.bootID,
+		unreachable: n.unreachable, etcdHealthy: n.etcdHealthy, version: n.version, forfeits: n.forfeits,
+	}
+}
+
+// lastApplyDeadline is the context deadline of the last non-dry-run Apply.
+func (f *fakeTalos) lastApplyDeadline() *time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.applyDeadline
 }
 
 type fakeTalosClient struct{ f *fakeTalos }
@@ -282,10 +315,17 @@ func (c *fakeTalosClient) write(addr, op, call string) (*fakeTalosNode, error) {
 	return c.node(addr)
 }
 
-func (c *fakeTalosClient) Apply(_ context.Context, addr string, cfg []byte, mode talos.ApplyMode, dryRun bool) (talos.ApplyResult, error) {
+func (c *fakeTalosClient) Apply(ctx context.Context, addr string, cfg []byte, mode talos.ApplyMode, dryRun bool) (talos.ApplyResult, error) {
 	op, call := string(mode), fmt.Sprintf("Apply %s %s", addr, mode)
 	if dryRun {
 		op, call = opDryRun, opDryRun+" "+addr
+	} else {
+		c.f.mu.Lock()
+		c.f.applyDeadline = nil
+		if d, ok := ctx.Deadline(); ok {
+			c.f.applyDeadline = &d
+		}
+		c.f.mu.Unlock()
 	}
 	n, err := c.write(addr, op, call)
 	if err != nil {
@@ -374,6 +414,32 @@ func (c *fakeTalosClient) EtcdHealthy(_ context.Context, addr string) (bool, err
 		return false, err
 	}
 	return n.etcdHealthy, nil
+}
+
+// EtcdForfeitLeadership logs the call and counts it on the node.
+func (c *fakeTalosClient) EtcdForfeitLeadership(_ context.Context, addr string) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	c.f.record(opForfeit + " " + addr)
+	if err := c.f.opErr[opForfeit]; err != nil {
+		return err
+	}
+	n, err := c.node(addr)
+	if err != nil {
+		return err
+	}
+	n.forfeits++
+	return nil
+}
+
+func (c *fakeTalosClient) Version(_ context.Context, addr string) (string, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	n, err := c.node(addr)
+	if err != nil {
+		return "", err
+	}
+	return n.version, nil
 }
 
 func (c *fakeTalosClient) Close() error {

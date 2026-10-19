@@ -217,3 +217,15 @@ A check on any other kind fails with Forbidden until a ClusterRole or Role grant
 A failing check holds every rollout in preflight, so add the binding in the same change as the check.
 
 Checks against a Hypervisor Cluster run with the kubeconfig in its `TalosCluster`, so that credential's permissions apply instead.
+
+## 11. Holds
+
+A rollout holds while tuppr upgrades the cluster.
+Any `TalosUpgrade` or `KubernetesUpgrade` in the target cluster in a phase other than `Completed` or `Failed`, and not suspended, stops every new step, and the rollout message and the node message both start with `held:` and name it.
+A node mid-try is still committed and a node mid-reboot is still recovered; nothing else moves until the upgrade finishes.
+
+A node whose Talos version is not the one its configuration was composed for waits in `Preflight` with the message `node runs Talos <version> and the configuration was composed for <version>; waiting for the upgrade`.
+`status.nodes[].talosVersion` shows what the node reported.
+
+The `try` block of a node's status records the try in flight: when it started, the boot ID it was issued on, and `commitDeadline`, the last moment the controller commits.
+Past that moment the node is `Failed` with the message that the commit window closed; the node reverts on its own, and a resume starts a new try.

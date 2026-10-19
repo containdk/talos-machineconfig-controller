@@ -44,13 +44,18 @@ func (a *actionRun) execute(ctx context.Context, act rollout.Action) error {
 	case rollout.ActionApplyTry:
 		return a.try(ctx, act.Node, act.TryTimeout)
 	case rollout.ActionCommit:
-		return a.apply(ctx, act.Node, talos.ApplyNoReboot, false)
+		return a.commit(ctx, act)
 	case rollout.ActionApplyStaged:
 		return a.apply(ctx, act.Node, talos.ApplyStaged, false)
 	case rollout.ActionReboot:
 		addr, err := a.address(act.Node)
 		if err != nil {
 			return err
+		}
+		if act.ForfeitEtcd {
+			if err := a.forfeitEtcd(ctx, act.Node, addr); err != nil {
+				return err
+			}
 		}
 		return a.obs.Talos.Reboot(ctx, addr)
 	case rollout.ActionCordon:
@@ -125,6 +130,64 @@ func (a *actionRun) apply(ctx context.Context, node string, mode talos.ApplyMode
 		return nil
 	}
 	log.Info("applied machine configuration")
+	return nil
+}
+
+// etcdForfeitTimeout bounds the leadership handover before a reboot.
+const etcdForfeitTimeout = time.Minute
+
+// commit persists the tried configuration. Talos persists a NO_REBOOT apply
+// whatever the node runs, so a commit that arrives after the node reverted
+// its try, or rebooted, would persist the reverted bytes without any check.
+// The boot ID and the active configuration are read again right before the
+// call, and nothing is sent past the deadline or on a mismatch.
+func (a *actionRun) commit(ctx context.Context, act rollout.Action) error {
+	now := a.r.Now()
+	if !act.Deadline.IsZero() && !now.Before(act.Deadline) {
+		return fmt.Errorf("commit deadline %s passed", act.Deadline.UTC().Format(time.RFC3339))
+	}
+	cfg, addr, err := a.target(act.Node)
+	if err != nil {
+		return err
+	}
+	bootID, err := a.obs.Talos.BootID(ctx, addr)
+	if err != nil {
+		return fmt.Errorf("reading the boot ID before the commit: %w", err)
+	}
+	if act.ExpectBootID != "" && bootID != act.ExpectBootID {
+		return errors.New("node rebooted since the try was issued")
+	}
+	active, err := a.obs.Talos.MachineConfig(ctx, addr)
+	if err != nil {
+		return fmt.Errorf("reading the active configuration before the commit: %w", err)
+	}
+	res, err := a.r.Compare(cfg, active)
+	if err != nil {
+		return fmt.Errorf("comparing the active configuration before the commit: %w", err)
+	}
+	if !res.InSync() {
+		return errors.New("node is not running the tried configuration")
+	}
+	if !act.Deadline.IsZero() {
+		// Relative to the reconciler's clock, so an injected clock and the
+		// context agree on when the window closes.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, act.Deadline.Sub(now))
+		defer cancel()
+	}
+	return a.apply(ctx, act.Node, talos.ApplyNoReboot, false)
+}
+
+// forfeitEtcd hands etcd leadership to another member before the node
+// reboots. A handover that fails stops the reboot: a leader going down
+// mid-term costs the cluster an election while it is already a member short.
+func (a *actionRun) forfeitEtcd(ctx context.Context, node, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, etcdForfeitTimeout)
+	defer cancel()
+	if err := a.obs.Talos.EtcdForfeitLeadership(ctx, addr); err != nil {
+		return fmt.Errorf("forfeiting etcd leadership: %w", err)
+	}
+	a.r.event(a.set, false, reasonEtcdForfeited, "forfeited etcd leadership on "+node)
 	return nil
 }
 

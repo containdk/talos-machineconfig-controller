@@ -293,7 +293,7 @@ Per node:
 1. If both are equal, record success and continue.
 1. Otherwise, in `DiffOnly` mode, which a new set starts in, record the differing paths and their classes in status and stop. Nothing is applied until an operator sets `Reconcile`. Running a site in `DiffOnly` until every node reports no changes proves that the tree in Git reproduces what the nodes run.
 1. In `Reconcile` mode, ask the node for a dry run first. It runs the validation only the node can do, against its own state, and changes nothing. A rejection pauses the node.
-1. A change Talos can take live is applied in `try` mode with a timeout that covers verification. The node activates it without persisting it, and reverts it by itself when the timer runs out. Once the active slot matches and the node has held healthy for the stabilisation period, the same bytes are committed with a `no-reboot` apply, which persists them and cancels the timer, and the persistent slot is read back. A node that loses its network through a bad change reverts on its own, with nothing needed from the controller.
+1. A change Talos can take live is applied in `try` mode with a timeout that covers verification. The node activates it without persisting it, and reverts it by itself when the timer runs out. Once the active slot matches and the node has held healthy for the stabilisation period, the same bytes are committed with a `no-reboot` apply, which persists them and cancels the timer, and the persistent slot is read back. A node that loses its network through a bad change reverts on its own, with nothing needed from the controller. Because Talos applies a `no-reboot` apply unconditionally, a commit that arrived after such a revert would persist the reverted configuration unchecked. The commit therefore carries a deadline inside the try timeout, the controller re-reads the boot ID and the active slot immediately before the call and sends nothing on a mismatch, and a try whose window closed fails rather than commits. Omni guards the same race the same way.
 1. A change that needs a reboot takes the path in section 9.
 
 Comparison rules, to be fixed in Phase 0:
@@ -348,6 +348,7 @@ On a hypervisor, draining means moving tenant VMs. An eviction of a KubeVirt vir
 1. Preflight again: budget, etcd quorum, no earlier node still unavailable.
 1. Apply in `staged` mode. Talos 1.14 removed `--mode=reboot` precisely so the reboot can be sequenced with cordon and drain, so staged apply followed by an explicit reboot is the only path.
 1. Read the persistent slot back and continue only when it holds the desired configuration, so a reboot never runs on a node whose stage did not land. Check the cordon and every gate once more.
+1. On an etcd member with peers, ask it to forfeit leadership first, so the reboot does not take the leader down mid-term. A failed forfeit stops the reboot.
 1. Reboot through the Talos API.
 1. Wait for the API to go away and come back, then verify the node runs the intended configuration by reading it back.
 1. Wait for Kubernetes Node Ready, run the health gate, hold for the stabilisation period.
@@ -360,6 +361,10 @@ A node that does not return within the timeout is re-observed, then the rollout 
 Control planes are rebooted last, one at a time, only while etcd has quorum with that member down. Learners do not vote and are left out of that arithmetic; a member with an etcd alarm raised counts as unhealthy; and a control plane is verified only when its own `kube-apiserver` pod serves, since node Ready only means the kubelet runs. A Management Cluster with one control-plane node, which is cna1 today, always pauses before rebooting that node and reports why: the controller and the API it needs would go down together, and no self-preservation scheme can demonstrate a safe handoff there. The operator reboots that one node by hand, and the controller verifies it afterwards like any other.
 
 For a Management Cluster with several control planes, the controller prefers to run on a node other than the one it is about to reboot, in the way tuppr's placement policy does, and pauses if it cannot.
+
+### 9.5. Holds
+
+tuppr and this controller act on the same nodes and know nothing of each other, so the controller holds while tuppr is at work. A `TalosUpgrade` or `KubernetesUpgrade` in the target cluster in any phase other than completed or failed, and not suspended, holds every new step: nothing is dry-run, tried, drained or rebooted until it finishes, while a node already mid-try or mid-reboot finishes. A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in preflight for the upgrade. Both holds show in the node and rollout messages.
 
 ## 10. Health checks
 
@@ -520,6 +525,7 @@ Raised while building the first draft:
 1. bob should build its ISO configurations through compose with the placeholder bundle, tokenize and resolve, so they equal what the controller applies by construction.
 1. Where the controller's `GitRepository` credentials come from, and which namespace holds it.
 1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.
+1. From the comparison with Omni: an explicit check that a node is in maintenance mode, which today is only kept safe by its configuration read failing, and a per-node hold an operator can set to keep one node out of every rollout.
 
 ## 18. Working instructions
 

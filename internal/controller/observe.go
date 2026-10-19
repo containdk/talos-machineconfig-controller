@@ -30,6 +30,10 @@ type observation struct {
 	Talos talos.Client
 	// Kube is nil when the cluster's Kubernetes API client could not be built.
 	Kube kubernetes.Cluster
+	// Reader lists the cluster's tuppr upgrades. It is nil when it could not
+	// be built, and readerErr then says why.
+	Reader    client.Reader
+	readerErr error
 }
 
 func holderIdentity(set *v1alpha1.MachineConfigSet) string { return set.Namespace + "/" + set.Name }
@@ -55,6 +59,13 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 		log.Error(err, "building Kubernetes client", "cluster", tc.Name)
 	}
 	obs.Kube = kc
+
+	rd, err := r.clients.reader(ctx, r.Readers, tcKey, creds)
+	if err != nil {
+		log.Error(err, "building reader for upgrade holds", "cluster", tc.Name)
+		obs.readerErr = err
+	}
+	obs.Reader = rd
 
 	previous := map[string]v1alpha1.NodeStatus{}
 	for _, n := range set.Status.Nodes {
@@ -148,6 +159,10 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	var notes []string
 	if o.BootID, err = tcl.BootID(ctx, addr); err != nil {
 		notes = append(notes, fmt.Sprintf("boot ID: %v", err))
+	}
+	// An unknown version holds nothing, so a failed read only leaves a note.
+	if o.TalosVersion, err = tcl.Version(ctx, addr); err != nil {
+		notes = append(notes, fmt.Sprintf("version: %v", err))
 	}
 	if h, err := tcl.Health(ctx, addr); err != nil {
 		notes = append(notes, fmt.Sprintf("health: %v", err))
@@ -250,6 +265,13 @@ func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1
 		log.Error(err, "checking disruption lease")
 	}
 	c.HoldsLease = holds
+
+	// Without a reader the upgrades cannot be ruled out, so the cluster holds.
+	if obs.Reader == nil {
+		c.Holds = []string{fmt.Sprintf("tuppr upgrades could not be listed: %v", obs.readerErr)}
+	} else {
+		c.Holds = upgradeHolds(ctx, obs.Reader)
+	}
 	return c
 }
 

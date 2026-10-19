@@ -55,7 +55,8 @@ On the Management Cluster the controller needs to:
 - create, read and delete the snapshot ConfigMaps in its namespace;
 - create and update Leases for leader election and the per-cluster disruption lease;
 - create events;
-- for the Management Cluster's own nodes: read and patch Nodes, list Pods and create evictions.
+- for the Management Cluster's own nodes: read and patch Nodes, list Pods and create evictions, read PersistentVolumeClaims and list VolumeAttachments;
+- read tuppr's `TalosUpgrade` and `KubernetesUpgrade` objects, to hold a rollout while an upgrade runs. On a Hypervisor Cluster the kubeconfig in its `TalosCluster` needs the same read access.
 
 The ClusterRole in `config/rbac/role.yaml` is generated from the RBAC markers in the code.
 Limiting Secret access to the controller's own namespace is the intent.

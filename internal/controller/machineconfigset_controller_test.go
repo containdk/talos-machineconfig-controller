@@ -112,6 +112,7 @@ func newFixture(t *testing.T) *fixture {
 		LoadDir:             fakeLoadDir,
 		Resolve:             fakeResolve,
 		Digest:              fakeDigest,
+		Version:             fakeVersion,
 		Compare:             fakeCompare,
 		Decide:              f.decide.Decide,
 		ControllerNamespace: f.ns,
@@ -427,7 +428,8 @@ func TestModePassedToDecide(t *testing.T) {
 
 func TestStatusPatchedBeforeActions(t *testing.T) {
 	f := newFixture(t)
-	f.talos.nodes[workerAddr].set([]byte("old"))
+	// A try in flight: the active slot runs the desired bytes, the persisted one does not.
+	f.talos.nodes[workerAddr].persisted = []byte("old")
 	f.decide.answer = progressing(rollout.Action{Type: rollout.ActionCommit, Node: "w1"})
 
 	var seen *v1alpha1.RolloutStatus

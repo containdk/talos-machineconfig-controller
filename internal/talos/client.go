@@ -343,6 +343,47 @@ func (c *client) Reboot(ctx context.Context, node string) error {
 	})
 }
 
+// EtcdForfeitLeadership asks the member on the node to hand leadership to
+// another member. Talos answers without error when the member does not lead.
+func (c *client) EtcdForfeitLeadership(ctx context.Context, node string) error {
+	return c.call(ctx, node, "forfeit etcd leadership", func(ctx context.Context, tc *talosclient.Client) error {
+		_, err := tc.EtcdForfeitLeadership(ctx, &machineapi.EtcdForfeitLeadershipRequest{})
+
+		return err
+	})
+}
+
+// Version returns the tag of the Talos version the node runs, such as v1.14.1.
+func (c *client) Version(ctx context.Context, node string) (string, error) {
+	var tag string
+
+	err := c.call(ctx, node, "read version", func(ctx context.Context, tc *talosclient.Client) error {
+		resp, err := tc.Version(ctx)
+		if err != nil {
+			return err
+		}
+
+		tag, err = versionTag(resp.GetMessages())
+
+		return err
+	})
+
+	return tag, err
+}
+
+func versionTag(msgs []*machineapi.Version) (string, error) {
+	if len(msgs) == 0 || msgs[0].GetVersion() == nil {
+		return "", errors.New("empty version response")
+	}
+
+	tag := strings.TrimSpace(msgs[0].GetVersion().GetTag())
+	if tag == "" {
+		return "", errors.New("version tag is empty")
+	}
+
+	return tag, nil
+}
+
 // BootID reads the BootID resource, which Talos fills from
 // /proc/sys/kernel/random/boot_id. talosctl reads the file instead, which
 // needs os:admin; the resource is readable with os:reader.

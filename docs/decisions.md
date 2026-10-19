@@ -287,5 +287,57 @@ A cluster with a joining learner does not get a reboot approved on the strength 
 A control plane whose API server did not come back after a reboot fails the health gate rather than passing on node readiness.
 The cooldown gives the cluster time to settle between nodes, and a rollout of n nodes takes at least n minus one cooldowns.
 
+## 17. A commit has a deadline and a precondition
+
+**Context.**
+Talos applies a `no-reboot` apply unconditionally.
+A node that reverted a try, because the change cut it off, would take a commit that arrives afterwards and persist the reverted configuration without any check.
+Omni (siderolabs/omni, Business Source License, read for its behaviour only) guards the same race with a confirm deadline and a check of the boot ID and the active configuration before the confirming apply.
+
+**Decision.**
+The try is recorded in `status.nodes[].try` with its start, the node's boot ID and a commit deadline, the try timeout minus a margin.
+`Decide` fails the node instead of committing once the deadline has passed, in Verifying as well as in Committing.
+The commit action carries the deadline and the boot ID.
+Right before the call the controller re-reads the boot ID and the active configuration, and sends nothing when the boot ID changed or the active configuration is not the desired one.
+The call runs under the deadline as its context deadline.
+A try the controller adopted rather than issued has no known timer, so its commit carries the boot ID check only.
+
+**Consequences.**
+A commit can no longer land after a revert.
+A controller that was down for longer than the try window fails the node, and a resume starts a new try.
+
+## 18. etcd leadership is forfeited before a control-plane reboot
+
+**Context.**
+Rebooting the etcd leader forces a leader election while the member is going down.
+Omni forfeits leadership before it reboots a control plane when the cluster has more than one.
+
+**Decision.**
+The reboot action of an etcd member in a cluster with more than one member carries a forfeit flag.
+The controller asks the member to forfeit leadership, with a one-minute timeout, and only then reboots.
+A failed forfeit stops the reboot and is recorded on the node like a transport failure, so the re-issue rules apply.
+
+**Consequences.**
+The leader moves before the reboot instead of during it.
+A member that does not lead forfeits nothing and reboots as before.
+
+## 19. Rollouts hold while tuppr upgrades and for nodes on another Talos version
+
+**Context.**
+tuppr upgrades Talos and Kubernetes on the same nodes, and neither controller knows of the other.
+Omni never holds its upgrade and configuration locks on a machine at once, and never applies configuration to a machine whose version is out of sync.
+
+**Decision.**
+The controller lists tuppr's `TalosUpgrade` and `KubernetesUpgrade` objects in the target cluster.
+Any one in a phase other than none, `Completed` or `Failed`, and not suspended, holds the rollout: nothing is dry-run, tried, drained, staged or rebooted until it finishes.
+A node already mid-try is still committed, and a node already rebooting is still recovered.
+A cluster without tuppr has no such kinds and no hold; a listing that fails for another reason holds, since an upgrade may be running.
+A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in Preflight for the upgrade.
+Both holds show in the node message and the rollout message.
+
+**Consequences.**
+A configuration rollout and a Talos upgrade no longer touch a node at the same time.
+A configuration composed for the next Talos version reaches a node only after tuppr has taken it there.
+
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

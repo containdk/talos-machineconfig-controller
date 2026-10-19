@@ -610,6 +610,68 @@ func TestEtcd(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestEtcdForfeitLeadership(t *testing.T) {
+	f := New()
+	cp := HealthyNode(nil)
+	cp.EtcdMember = true
+	f.AddNode(n1, cp)
+	f.AddNode(n2, HealthyNode(nil))
+	c := newClient(t, f)
+
+	require.NoError(t, c.EtcdForfeitLeadership(t.Context(), n1))
+	require.NoError(t, c.EtcdForfeitLeadership(t.Context(), n1), "a member that does not lead answers without error")
+
+	n, _ := f.Node(n1)
+	assert.Equal(t, n.Forfeits, 2)
+
+	assert.Error(t, c.EtcdForfeitLeadership(t.Context(), n2), "a worker has no member")
+	assert.ErrorIs(t, c.EtcdForfeitLeadership(t.Context(), n3), talos.ErrUnreachable)
+
+	errForfeit := errors.New("forfeit failed")
+	f.SetError(MethodEtcdForfeitLeadership, n1, errForfeit)
+	assert.ErrorIs(t, c.EtcdForfeitLeadership(t.Context(), n1), errForfeit)
+
+	n, _ = f.Node(n1)
+	assert.Equal(t, n.Forfeits, 2, "an injected error is not counted")
+
+	ops := f.OpsFor(MethodEtcdForfeitLeadership)
+	require.Len(t, ops, 4)
+	assert.Equal(t, ops[0], Op{Method: MethodEtcdForfeitLeadership, Node: n1})
+	assert.Equal(t, ops[3].Err, errForfeit)
+}
+
+func TestVersion(t *testing.T) {
+	f := New()
+	n := HealthyNode(nil)
+	n.Version = "v1.14.1"
+	f.AddNode(n1, n)
+	f.AddNode(n2, HealthyNode(nil))
+	c := newClient(t, f)
+
+	v, err := c.Version(t.Context(), n1)
+	require.NoError(t, err)
+	assert.Equal(t, v, "v1.14.1")
+
+	v, err = c.Version(t.Context(), n2)
+	require.NoError(t, err)
+	assert.Empty(t, v, "a node without a version reports none")
+
+	f.UpdateNode(n1, func(n *Node) { n.Version = "v1.14.2" })
+	v, err = c.Version(t.Context(), n1)
+	require.NoError(t, err)
+	assert.Equal(t, v, "v1.14.2")
+
+	_, err = c.Version(t.Context(), n3)
+	assert.ErrorIs(t, err, talos.ErrUnreachable)
+
+	errVersion := errors.New("version failed")
+	f.SetError(MethodVersion, "", errVersion)
+	_, err = c.Version(t.Context(), n1)
+	assert.ErrorIs(t, err, errVersion)
+
+	assert.Len(t, f.OpsFor(MethodVersion), 4)
+}
+
 func TestCanceledContext(t *testing.T) {
 	f := New()
 	f.AddNode(n1, HealthyNode(nil))
