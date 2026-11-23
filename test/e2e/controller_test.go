@@ -148,21 +148,25 @@ func testApprovedReboot(t *testing.T) {
 	set := getSet(t)
 	require.NotNil(t, set.Status.Rollout, "rollout status")
 	digest := set.Status.Rollout.Digest
+	worker, cp := env.workers()[0], env.controlPlane()
+	// The kubelet's boot ID shows a reboot; RebootCount is reset when a node completes.
+	workerBoot, cpBoot := bootID(t, worker.Name), bootID(t, cp.Name)
+
 	patch := client.MergeFrom(set.DeepCopy())
 	set.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest}
 	require.NoError(t, env.kube.Patch(t.Context(), set, patch))
 
 	// The controller runs on the only control plane, so that node pauses on
 	// the controller-node gate, which comes before the single control-plane one.
-	worker, cp := env.workers()[0], env.controlPlane()
 	set = waitForSet(t, 20*time.Minute, "the worker rebooted and the control plane paused", func(s *v1alpha1.MachineConfigSet) bool {
 		w, c := nodeStatus(s, worker.Name), nodeStatus(s, cp.Name)
 		return w != nil && c != nil &&
-			(w.Phase == v1alpha1.NodeCompleted || w.Phase == v1alpha1.NodeInSync) && w.RebootCount >= 1 &&
+			(w.Phase == v1alpha1.NodeCompleted || w.Phase == v1alpha1.NodeInSync) &&
 			c.Phase == v1alpha1.NodePaused
 	})
+	assert.NotEqual(t, bootID(t, worker.Name), workerBoot, "worker boot ID")
+	assert.Equal(t, bootID(t, cp.Name), cpBoot, "control plane boot ID")
 	assert.Contains(t, nodeStatus(set, cp.Name).Message, "never reboots the node it runs on")
-	assert.Equal(t, nodeStatus(set, cp.Name).RebootCount, int32(0), "control plane reboots")
 
 	// After the reboot the node runs what was staged; it booted from STATE, so
 	// it has no persisted resource to read.
@@ -280,4 +284,9 @@ func nodeLabel(t *testing.T, name string) string {
 func nodeUnschedulable(t *testing.T, name string) bool {
 	t.Helper()
 	return kubeNode(t, name).Spec.Unschedulable
+}
+
+func bootID(t *testing.T, name string) string {
+	t.Helper()
+	return kubeNode(t, name).Status.NodeInfo.BootID
 }
