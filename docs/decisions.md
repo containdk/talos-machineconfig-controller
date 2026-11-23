@@ -1,0 +1,343 @@
+# Decisions
+
+This document records the implementation decisions taken in this repository, one entry per decision.
+Platform decisions belong in the contain-iaas decision records.
+[plan.md][plan] holds the design these decisions implement.
+
+## 1. Secrets travel as tokens in Git
+
+**Context.**
+The configuration that reaches a node holds the cluster's Talos PKI and bootstrap secrets.
+Git is the desired state, and no secret may be stored in Git.
+
+**Decision.**
+Every secret-bearing field is written to Git as a token.
+`${talos-secret:<path>}` stands for a field of the Talos secrets bundle and is set by field path, not by searching values.
+`${bootstrap-secret:<group>.<key>}` stands for a value from `bootstrap-secrets.yaml`, as bob already defines it.
+The controller resolves both in memory from the cluster Secret.
+Tokenization and resolution share one list of field paths in `pkg/machineconfig`.
+
+**Consequences.**
+The pull request diff shows the exact per-node change without exposing a secret.
+An unresolved token after resolution is an error.
+A secret-bearing field missing from the path list would reach Git in clear, so the list is part of the contract and changing it is a breaking change.
+
+## 2. The composer runs in the pipeline with a placeholder bundle
+
+**Context.**
+On day 2 nothing composes the configuration; `bob build cluster-config` runs on a workstation and needs the real secrets.
+The enablement pipeline must not hold Tier 0 secrets.
+
+**Decision.**
+A composer task runs after `conductor enable` in the enablement pipeline.
+It generates the base configuration from a fixed, committed placeholder secrets bundle, applies the rendered patches, validates in strict mode, tokenizes, and writes `machineconfig.yaml` and `node.yaml` per node.
+bob runs the same package at bootstrap for the Git copy.
+The binary is `/compose` in the controller image.
+
+**Consequences.**
+The output is deterministic, so a bootstrap build and a pipeline run of the same inputs produce identical files.
+The merge gate proves that the configuration composes and validates.
+Any step bob adds outside the patches has to move into the shared package or a cluster type patch, or day 2 would remove it.
+The pipeline can only run once the inputs bob injects before Conductor are available to it, as [plan.md][plan] section 3.0 describes.
+
+## 3. The controller has its own GitRepository
+
+**Context.**
+The existing `rollout` `GitRepository` checks out one cluster's `.generated` tree.
+The controller needs every managed cluster's `talos/` directory.
+
+**Decision.**
+The controller reads from its own `GitRepository`, `talos-machineconfig`, on the same Forgejo repository and branch, with a sparse checkout of each cluster's `.generated/talos` directory.
+
+**Consequences.**
+The controller's source carries only machine configuration.
+Adding a Hypervisor Cluster means adding its path to the sparse checkout.
+
+## 4. The Talos API is reached with the mTLS talosconfig
+
+**Context.**
+Talos offers access to its API from inside Kubernetes as well as directly with a client certificate.
+The controller has to reach Hypervisor Clusters whose Kubernetes API may be down while their Talos API is up.
+
+**Decision.**
+The controller uses only the mTLS `talosconfig` bob already writes for each cluster.
+There is no Kubernetes-side Talos API access and no insecure mode.
+
+**Consequences.**
+Talos connectivity never depends on the target cluster's Kubernetes API.
+One credential per cluster, with one custody model.
+That credential is `os:admin`.
+
+## 5. No automatic reboots; approval by digest committed to Git
+
+**Context.**
+Some configuration changes take effect only after a reboot.
+An unattended reboot of Tier 0 compute is the autonomous remediation the platform principles rule out, and the accepted decision record wants disruptive operations to be explicit GitOps commits.
+
+**Decision.**
+`rebootPolicy` is `Never` or `Manual`, default `Manual`.
+There is no `Automatic`.
+Under `Manual`, a rollout that needs a reboot waits for `spec.rollout.approvedReboot.digest` to equal its rollout digest.
+The approval is a reviewed commit to the reconciliation repository.
+The annotation `talos.netic.dk/approve-reboot` is accepted as a break-glass path and reported as such.
+
+**Consequences.**
+Every reboot has an audit trail that names the exact change it covers.
+A new revision changes the digest and invalidates an older approval.
+Reboot-requiring changes wait for a human; that is intended.
+
+## 6. The controller classifies reboot-requiring changes itself
+
+**Context.**
+The design assumed Talos would report when a change needs a reboot.
+In Talos v1.14.1, `internal/app/machined/internal/server/v1alpha1/v1alpha1_server.go` rewrites the `AUTO` apply mode to `NO_REBOOT`, and `NO_REBOOT` persists and activates any configuration.
+A change that Talos only picks up at boot is accepted and silently deferred.
+
+**Decision.**
+The controller compares the desired and active configuration and classifies every changed path as live, ignored, or needing a reboot, in `internal/diff`.
+A path the classifier does not know needs a reboot.
+[reboot-classification.md][reboot-classification] holds the classification.
+
+**Consequences.**
+The classifier is the only thing between a Git change and an unannounced reboot requirement.
+An unknown path causes an unnecessary approval rather than a silent deferral.
+The classification has to be reviewed against each Talos minor version.
+
+## 7. One node at a time
+
+**Context.**
+A disruption budget allows more than one unavailable node, but each node's change has to pass the health gate before the next is trusted.
+
+**Decision.**
+A rollout handles one node at a time, workers before control planes and by name within each role.
+The budget counts nodes that were already unavailable, and a per-cluster Lease allows one disruptive operation per cluster.
+
+**Consequences.**
+Rollouts on large Hypervisor Clusters are slow, particularly with VM migration during drains.
+A bad configuration stops at the first node.
+
+## 8. Snapshots in ConfigMaps hold tokenized configuration only
+
+**Context.**
+A rollout has to finish with exactly what it started with, also after a restart.
+source-controller garbage-collects older artifacts, so a re-fetch by digest can fail.
+
+**Decision.**
+When a rollout starts, the controller saves the tokenized configuration of every node in a ConfigMap owned by the `MachineConfigSet`, and records its name in status.
+Tokens are resolved again on each reconcile.
+
+**Consequences.**
+The snapshot stores no secret; its content is what is already in Git.
+A restarted controller continues from the snapshot and never from a newer revision.
+A missing snapshot stalls the rollout.
+How a Secret rotated during a rollout affects the pinned digests is open.
+
+## 9. The persisted slot is read before a reboot
+
+**Superseded text.**
+This entry first said that stage and reboot are one action pair: `Decide` emitted `ApplyStaged` immediately followed by `Reboot` in one decision, because Talos offered no cheap read of a staged configuration.
+That premise was wrong.
+Talos keeps the staged configuration in the `MachineConfig` resource with ID `persistent`, and the client reads it the same way it reads the active one.
+
+**Context.**
+The disruptive path stages the configuration and then reboots.
+A reboot issued on a node whose stage did not land boots the old configuration, and the rollout only learns that in `Recovering`.
+
+**Decision.**
+`ApplyStaged` and `Reboot` are separate actions in separate decisions.
+After the stage, `Decide` reads `PersistedInSync` from the observation and emits `Reboot` only once the persisted slot equals the desired configuration.
+A stage that did not land is issued again like any other idempotent action; a stage that never lands fails the node at the health timeout.
+The boot ID is recorded before the reboot, and `Decide` never emits a reboot twice for one node in one rollout unless the first provably never reached the node, see entry 12.
+
+**Consequences.**
+`Staging` is a phase in status, with a verified exit.
+A reboot never runs on an unstaged node.
+Reading the persisted slot needs `os:admin`, like the active one.
+
+## 10. Drain never forces and reports unmanaged pods as blocking
+
+**Context.**
+`kubectl drain` evicts a pod without a controller only with `--force`, which deletes it for good.
+On a hypervisor, an eviction of a KubeVirt VM with a live-migration strategy triggers a migration.
+
+**Decision.**
+The drain evicts through the Eviction API only, respects PodDisruptionBudgets and the pods' own grace periods, and skips DaemonSet and mirror pods.
+It never deletes a pod directly.
+A pod without a controller is reported as blocking the drain.
+
+**Consequences.**
+A drain can stall on a PodDisruptionBudget, a migration or an unmanaged pod.
+The rollout then pauses with the blocking pods named, and an operator decides.
+
+A drain is also not done while a VolumeAttachment for the node remains, other than volumes of pods that stay.
+Pods leaving does not mean their storage has: the CSI attacher detaches afterwards.
+
+## 11. Disruptive steps require etcd quorum
+
+**Context.**
+Draining a worker moves load onto the rest of the cluster, and rebooting a control plane takes an etcd member away.
+
+**Decision.**
+Every disruptive step waits until etcd has quorum, whichever node it targets.
+Rebooting an etcd member also requires quorum without it, counting the member only if it is healthy itself.
+
+**Consequences.**
+A cluster that has lost quorum gets no reboot from the controller until it recovers.
+An unhealthy member can be rebooted when the healthy members keep quorum, which is often how it recovers.
+
+## 12. Action intent is persisted, and recovery comes from observation
+
+**Context.**
+The controller persists status before it runs the actions of a decision.
+A crash between the two leaves a phase whose action never ran.
+
+**Decision.**
+Each node records its last Talos action in `status.nodes[].lastAction`: the type, the attempt, when it was issued, whether Talos acknowledged it, and any error.
+The types are `DryRun`, `ApplyTry`, `Commit`, `ApplyStaged` and `Reboot`.
+The node's own state decides what happened.
+A dry run changes nothing, so one that got no answer is issued again, at most three times, 15 seconds apart; one the node rejected pauses the node, see entry 15.
+A try is issued again only while the active configuration differs from the desired one, which means no try is in effect; the same cap and delay apply.
+A commit and a stage are idempotent and follow the same rule, with the persisted slot as the evidence.
+A reboot is issued again only once, and only when Talos never acknowledged it, the node still runs the boot recorded before it, its stage is running and healthy rather than shutting down, and two minutes have passed.
+Even then the node goes back to Draining rather than rebooting directly, and only once the approval, lease, budget, etcd quorum and controller-node gates pass again, because the drain itself evicts pods; the same gates and the volume detachment are checked once more before the second reboot.
+The same holds for every drain step: the gates are checked before each eviction, so an approval withdrawn or a lease lost mid-drain stops the drain where it is, with the node still cordoned, and a staged node that was uncordoned is drained again only behind the gates.
+A pause for a rejected configuration is latched: the other pauses are gates re-evaluated every reconcile, but a rejection cannot clear itself, so the node stays paused until a resume or a new revision.
+An acknowledged reboot is never issued again.
+
+**Consequences.**
+An interrupted dry run, try or commit recovers within seconds instead of failing at the health timeout.
+A double reboot would need every one of those signals to be wrong at once.
+A reboot Talos accepted but did not perform still fails at the reboot timeout, for an operator to look at.
+The error of a rejected dry run is the sanitised message from the node: the first line, with quoted spans removed, so it never carries a configuration value.
+
+## 13. Live changes are tried, verified, then committed
+
+**Context.**
+A `no-reboot` apply persists and activates in one step.
+A live change that breaks the node, say a network change that cuts it off from the API, survives a reboot, and the controller cannot reach the node to undo it.
+Talos has a `TRY` mode that activates a configuration without persisting it and reverts to the persisted one when a timer expires, unless another apply follows.
+
+**Decision.**
+A live change is applied in `TRY` mode with a timeout that covers the apply, the verification and the stabilisation period, with a margin.
+Once the node has been healthy for the stabilisation period, the same bytes are applied in `no-reboot` mode, which persists them and cancels the timer.
+The controller never issues a second try while the first may be active: Talos would take the tried configuration as the revert target.
+A try is only repeated while the active configuration differs from the desired one.
+Nor is a staged apply ever issued while a try may be active: in Talos v1.14.1 every apply other than a try or a dry run cancels the revert timer, so a staged apply during a try would leave the tried configuration active with no revert coming.
+The disruptive path never tries, and a node found with an active but unpersisted configuration, such as a try the controller lost track of, is verified and held healthy for the stabilisation period before it is committed, never committed on sight.
+
+**Consequences.**
+A node that loses its network under a tried change reverts on its own and comes back with its old configuration.
+A node that reverted before the commit fails the rollout with that message, rather than persisting something that was never verified.
+A commit that landed after the controller died is recognised through the persisted slot on the next reconcile, and the node completes without a second write.
+The try timeout is derived from the health timeout and the stabilisation period, so a policy with a long health timeout keeps a tried configuration longer.
+
+## 14. Sets start in DiffOnly
+
+**Context.**
+The first `MachineConfigSet` on a site meets nodes that bob installed from an ISO, with a configuration composed outside Git.
+If the tree in Git does not reproduce them, the first reconcile would start rewriting every node.
+
+**Decision.**
+`spec.mode` defaults to `DiffOnly`.
+In that mode the controller compares, reports each node's differing paths and their class in `status.nodes[].changes`, with `changeCount` and `persistedInSync`, and issues no Talos write.
+An operator switches the set to `Reconcile` once the changes are the ones expected.
+A set switched back to `DiffOnly` during a rollout pauses it.
+
+**Consequences.**
+The first run on a site proves that Git reproduces the nodes before anything is applied.
+Every new set needs one deliberate commit to start applying.
+`changes` lists paths and classes only, never values, and is capped at 32 entries; `changeCount` is the full number.
+
+## 15. A dry run precedes every change
+
+**Context.**
+Strict validation in the controller catches what the machinery can check without a node.
+The node checks more: its own hardware, its installed version, and the state a change starts from.
+A configuration that fails there would otherwise be found out by a try, or worse by a staged apply and a reboot.
+
+**Decision.**
+Every node passes a dry run in `Preflight` before any gate, approval or action.
+The dry run sends the resolved bytes with `dryRun` set, so nothing on the node changes.
+A rejection, which Talos answers as `InvalidArgument`, pauses the node with the reason `DryRunRejected` and the node's sanitised message; a new revision or a resume after a fix retries it.
+The controller records a rejection as `lastAction.rejected`, apart from any other failure: a transport failure is retried like an unanswered dry run, since only the node's own refusal says the bytes are wrong.
+The same distinction holds for a try, a commit and a staged apply, where a rejection pauses with `ConfigRejected` and a transport failure is retried.
+A dry run is only issued in `Preflight`, so it never runs while a try is active.
+
+**Consequences.**
+An invalid configuration never drains a node or asks for an approval.
+A reboot-requiring change is validated before the operator is asked to approve it.
+The dry run costs one request per node per rollout.
+
+## 16. etcd learners do not vote, alarms count as unhealthy, and a control plane is verified by its API server
+
+**Context.**
+Quorum is counted over voting members.
+A learner is listed as a member while it catches up, and counting it would overstate the margin a reboot has.
+An etcd member with an alarm raised, such as `NOSPACE`, answers but cannot take writes.
+A control plane whose kubelet is Ready may still run no API server.
+
+**Decision.**
+The member counts passed to `Decide` leave learners out, and a learner is marked on its node so its absence costs no vote.
+A member is healthy only when its status reports no errors and no alarm is raised for it.
+A control plane is verified only when a `kube-apiserver` pod on it is running and ready, read through the target cluster's Kubernetes API; without that API the check is false.
+Between nodes the rollout waits for `spec.rollout.cooldown`, one minute by default, after a node completes before the next one starts.
+
+**Consequences.**
+A cluster with a joining learner does not get a reboot approved on the strength of that learner.
+A control plane whose API server did not come back after a reboot fails the health gate rather than passing on node readiness.
+The cooldown gives the cluster time to settle between nodes, and a rollout of n nodes takes at least n minus one cooldowns.
+
+## 17. A commit has a deadline and a precondition
+
+**Context.**
+Talos applies a `no-reboot` apply unconditionally.
+A node that reverted a try, because the change cut it off, would take a commit that arrives afterwards and persist the reverted configuration without any check.
+Omni (siderolabs/omni, Business Source License, read for its behaviour only) guards the same race with a confirm deadline and a check of the boot ID and the active configuration before the confirming apply.
+
+**Decision.**
+The try is recorded in `status.nodes[].try` with its start, the node's boot ID and a commit deadline, the try timeout minus a margin.
+`Decide` fails the node instead of committing once the deadline has passed, in Verifying as well as in Committing.
+The commit action carries the deadline and the boot ID.
+Right before the call the controller re-reads the boot ID and the active configuration, and sends nothing when the boot ID changed or the active configuration is not the desired one.
+The call runs under the deadline as its context deadline.
+A try the controller adopted rather than issued has no known timer, so its commit carries the boot ID check only.
+
+**Consequences.**
+A commit can no longer land after a revert.
+A controller that was down for longer than the try window fails the node, and a resume starts a new try.
+
+## 18. etcd leadership is forfeited before a control-plane reboot
+
+**Context.**
+Rebooting the etcd leader forces a leader election while the member is going down.
+Omni forfeits leadership before it reboots a control plane when the cluster has more than one.
+
+**Decision.**
+The reboot action of an etcd member in a cluster with more than one member carries a forfeit flag.
+The controller asks the member to forfeit leadership, with a one-minute timeout, and only then reboots.
+A failed forfeit stops the reboot and is recorded on the node like a transport failure, so the re-issue rules apply.
+
+**Consequences.**
+The leader moves before the reboot instead of during it.
+A member that does not lead forfeits nothing and reboots as before.
+
+## 19. Rollouts hold while tuppr upgrades and for nodes on another Talos version
+
+**Context.**
+tuppr upgrades Talos and Kubernetes on the same nodes, and neither controller knows of the other.
+Omni never holds its upgrade and configuration locks on a machine at once, and never applies configuration to a machine whose version is out of sync.
+
+**Decision.**
+The controller lists tuppr's `TalosUpgrade` and `KubernetesUpgrade` objects in the target cluster.
+Any one in a phase other than none, `Completed` or `Failed`, and not suspended, holds the rollout: nothing is dry-run, tried, drained, staged or rebooted until it finishes.
+A node already mid-try is still committed, and a node already rebooting is still recovered.
+A cluster without tuppr has no such kinds and no hold; a listing that fails for another reason holds, since an upgrade may be running.
+A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in Preflight for the upgrade.
+Both holds show in the node message and the rollout message.
+
+**Consequences.**
+A configuration rollout and a Talos upgrade no longer touch a node at the same time.
+A configuration composed for the next Talos version reaches a node only after tuppr has taken it there.
+
+[plan]: plan.md
+[reboot-classification]: reboot-classification.md

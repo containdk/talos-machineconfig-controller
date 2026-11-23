@@ -1,0 +1,440 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Annotations an operator sets on a MachineConfigSet.
+const (
+	// AnnotationResume resumes a paused rollout when its value differs from
+	// status.lastHandledResume. Any new value works; a timestamp is conventional.
+	AnnotationResume = "talos.netic.dk/resume"
+
+	// AnnotationApproveReboot is the break-glass approval path. Its value is a rollout
+	// digest. The approval committed in spec.rollout.approvedReboot is the normal path.
+	AnnotationApproveReboot = "talos.netic.dk/approve-reboot"
+)
+
+// Condition types.
+const (
+	ConditionReady            = "Ready"
+	ConditionReconciling      = "Reconciling"
+	ConditionStalled          = "Stalled"
+	ConditionSourceReady      = "SourceReady"
+	ConditionHealthy          = "Healthy"
+	ConditionRebootRequired   = "RebootRequired"
+	ConditionApprovalRequired = "ApprovalRequired"
+)
+
+// RebootPolicy says whether the controller may reboot nodes after an approval.
+// +kubebuilder:validation:Enum=Never;Manual
+type RebootPolicy string
+
+const (
+	// RebootPolicyNever never reboots. A change that needs a reboot pauses the rollout.
+	RebootPolicyNever RebootPolicy = "Never"
+	// RebootPolicyManual reboots once the rollout digest has been approved.
+	RebootPolicyManual RebootPolicy = "Manual"
+)
+
+// SourceReference points at a Flux source.
+type SourceReference struct {
+	// +kubebuilder:validation:Enum=GitRepository
+	// +kubebuilder:default=GitRepository
+	Kind string `json:"kind"`
+
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Namespace of the source. Defaults to the MachineConfigSet's namespace.
+	// The controller accepts only namespaces it is configured to trust.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// RebootApproval approves the disruptive part of exactly one rollout.
+type RebootApproval struct {
+	// Digest is the rollout digest reported in the ApprovalRequired condition.
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	Digest string `json:"digest"`
+}
+
+// DrainPolicy controls node draining before a reboot.
+type DrainPolicy struct {
+	// Timeout for all evictions on one node to complete. Size it for VM live migration on hypervisors.
+	// +kubebuilder:default="30m"
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitempty"`
+}
+
+// HealthCheck is a CEL expression evaluated against objects in the target cluster.
+// The expression sees the object as `object` and must return a bool.
+type HealthCheck struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+
+	// +optional
+	Name string `json:"name,omitempty"`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// +optional
+	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
+
+	// +kubebuilder:validation:MinLength=1
+	Expr string `json:"expr"`
+}
+
+// HealthCheckPolicy gates progression from one node to the next.
+type HealthCheckPolicy struct {
+	// +kubebuilder:default="10m"
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitempty"`
+
+	// StabilizationPeriod after a non-disruptive apply.
+	// +kubebuilder:default="30s"
+	// +optional
+	StabilizationPeriod metav1.Duration `json:"stabilizationPeriod,omitempty"`
+
+	// RebootStabilizationPeriod after a node returns from a reboot.
+	// +kubebuilder:default="60s"
+	// +optional
+	RebootStabilizationPeriod metav1.Duration `json:"rebootStabilizationPeriod,omitempty"`
+
+	// +optional
+	Checks []HealthCheck `json:"checks,omitempty"`
+}
+
+// RolloutPolicy controls how changes reach nodes.
+type RolloutPolicy struct {
+	// +kubebuilder:default=Manual
+	// +optional
+	RebootPolicy RebootPolicy `json:"rebootPolicy,omitempty"`
+
+	// ApprovedReboot approves the disruptive part of one rollout, by digest.
+	// +optional
+	ApprovedReboot *RebootApproval `json:"approvedReboot,omitempty"`
+
+	// +optional
+	Drain DrainPolicy `json:"drain,omitempty"`
+
+	// RebootTimeout bounds how long a node may take to return after a reboot.
+	// +kubebuilder:default="20m"
+	// +optional
+	RebootTimeout metav1.Duration `json:"rebootTimeout,omitempty"`
+
+	// Cooldown is the pause after one node completes before the next one starts.
+	// +kubebuilder:default="1m"
+	// +optional
+	Cooldown metav1.Duration `json:"cooldown,omitempty"`
+
+	// +optional
+	HealthChecks HealthCheckPolicy `json:"healthChecks,omitempty"`
+}
+
+// ConfigMode says whether the controller applies anything.
+// +kubebuilder:validation:Enum=DiffOnly;Reconcile
+type ConfigMode string
+
+const (
+	// ModeDiffOnly observes and reports each node's changes in status and applies nothing.
+	// Run it until every node reports no changes: that proves the tree in Git
+	// reproduces what the nodes run.
+	ModeDiffOnly ConfigMode = "DiffOnly"
+	// ModeReconcile applies changes.
+	ModeReconcile ConfigMode = "Reconcile"
+)
+
+// MachineConfigSetSpec is the desired machine configuration of one cluster's nodes.
+type MachineConfigSetSpec struct {
+	ClusterRef LocalObjectReference `json:"clusterRef"`
+	SourceRef  SourceReference      `json:"sourceRef"`
+
+	// Mode defaults to DiffOnly, so a new set applies nothing until an operator
+	// has seen the changes it would make.
+	// +kubebuilder:default=DiffOnly
+	// +optional
+	Mode ConfigMode `json:"mode,omitempty"`
+
+	// Path in the artifact to the directory with one subdirectory per node,
+	// such as reconciliation/clusters/<cluster>/.generated/talos.
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
+
+	// Interval between drift checks when the source does not change.
+	// +kubebuilder:default="10m"
+	// +optional
+	Interval metav1.Duration `json:"interval,omitempty"`
+
+	// Suspend stops all reconciliation, including drift detection.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
+
+	// +optional
+	Rollout RolloutPolicy `json:"rollout,omitempty"`
+}
+
+// RolloutPhase is the phase of a whole rollout.
+// +kubebuilder:validation:Enum=Progressing;AwaitingApproval;Paused;Failed;Completed
+type RolloutPhase string
+
+const (
+	RolloutProgressing      RolloutPhase = "Progressing"
+	RolloutAwaitingApproval RolloutPhase = "AwaitingApproval"
+	RolloutPaused           RolloutPhase = "Paused"
+	RolloutFailed           RolloutPhase = "Failed"
+	RolloutCompleted        RolloutPhase = "Completed"
+)
+
+// NodePhase is the phase of one node within a rollout.
+type NodePhase string
+
+const (
+	NodeInSync           NodePhase = "InSync"
+	NodePending          NodePhase = "Pending"
+	NodePreflight        NodePhase = "Preflight"
+	NodeAwaitingApproval NodePhase = "AwaitingApproval"
+	NodeApplying         NodePhase = "Applying"
+	NodeCommitting       NodePhase = "Committing"
+	NodeOutOfSync        NodePhase = "OutOfSync"
+	NodeDraining         NodePhase = "Draining"
+	NodeStaging          NodePhase = "Staging"
+	NodeRebooting        NodePhase = "Rebooting"
+	NodeRecovering       NodePhase = "Recovering"
+	NodeVerifying        NodePhase = "Verifying"
+	NodeCompleted        NodePhase = "Completed"
+	NodePaused           NodePhase = "Paused"
+	NodeFailed           NodePhase = "Failed"
+	NodeAwaitingNode     NodePhase = "AwaitingNode"
+)
+
+// RolloutStatus describes the active or last rollout. A rollout is pinned to one
+// source revision and one digest, and a newer revision waits until it ends.
+type RolloutStatus struct {
+	// Revision of the source artifact the rollout is pinned to.
+	Revision string `json:"revision"`
+
+	// Digest identifies the rollout: sha256 over the sorted node names and the
+	// digests of their resolved configurations. Approvals name this value.
+	Digest string `json:"digest"`
+
+	// SnapshotName is the ConfigMap holding the pinned, tokenized configurations,
+	// so a restarted controller continues with exactly what it started with.
+	// +optional
+	SnapshotName string `json:"snapshotName,omitempty"`
+
+	Phase RolloutPhase `json:"phase"`
+
+	// RequiresReboot is true when any node in the rollout needs a reboot.
+	// +optional
+	RequiresReboot bool `json:"requiresReboot,omitempty"`
+
+	// +optional
+	CurrentNode string `json:"currentNode,omitempty"`
+
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +optional
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// ConfigChange is one path that differs between the desired configuration and
+// the node, with its class. It never holds a value.
+type ConfigChange struct {
+	// +kubebuilder:validation:MaxLength=256
+	Path string `json:"path"`
+	// Class is Live, Reboot or Ignored.
+	Class string `json:"class"`
+}
+
+// NodeAction records a Talos action the controller issued for a node. It is
+// persisted before the action runs, so after a crash the controller knows what
+// it may have done and recovers by observing the node rather than by guessing.
+type NodeAction struct {
+	// Type is DryRun, ApplyTry, Commit, ApplyStaged or Reboot.
+	Type string `json:"type"`
+
+	// Attempt counts issues of this action within the node's current phase.
+	Attempt int32 `json:"attempt"`
+
+	IssuedAt metav1.Time `json:"issuedAt"`
+
+	// Acknowledged is set once Talos accepted the request. An acknowledged
+	// reboot is never issued again; the node's boot ID decides what happened.
+	// +optional
+	Acknowledged bool `json:"acknowledged,omitempty"`
+
+	// Error of the last attempt, without configuration content.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Error string `json:"error,omitempty"`
+
+	// Rejected is set when the node refused the configuration itself, as
+	// opposed to a transport failure. A rejection is not retried.
+	// +optional
+	Rejected bool `json:"rejected,omitempty"`
+}
+
+// TryStatus records the try in flight on a node. The commit must happen before
+// the node's own revert timer fires, and only while the node still runs the
+// boot the try was issued on: a commit after a revert would persist the
+// reverted configuration without any check.
+type TryStatus struct {
+	// StartedAt is when the try was issued. Empty for a try the controller
+	// adopted rather than issued, whose timer it does not know.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// BootID the node reported when the try was issued or adopted.
+	BootID string `json:"bootID"`
+
+	// CommitDeadline is the last moment a commit may be sent. Empty when unknown.
+	// +optional
+	CommitDeadline *metav1.Time `json:"commitDeadline,omitempty"`
+}
+
+// NodeStatus is the state of one node. It never holds configuration content.
+type NodeStatus struct {
+	Name string `json:"name"`
+
+	// Address is the last Talos API address that answered for this node.
+	// +optional
+	Address string `json:"address,omitempty"`
+
+	// +optional
+	Role string `json:"role,omitempty"`
+
+	Phase NodePhase `json:"phase"`
+
+	// +optional
+	DesiredDigest string `json:"desiredDigest,omitempty"`
+	// +optional
+	AppliedDigest string `json:"appliedDigest,omitempty"`
+
+	// RebootRequired lists that the pending change contains paths that need a reboot.
+	// +optional
+	RebootRequired bool `json:"rebootRequired,omitempty"`
+
+	// RebootPaths are the configuration paths that made the change disruptive, at most 10.
+	// +optional
+	// +kubebuilder:validation:MaxItems=10
+	RebootPaths []string `json:"rebootPaths,omitempty"`
+
+	// Changes lists the paths that differ between Git and the node, at most 32,
+	// so an operator can review a change before switching the set to Reconcile.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	Changes []ConfigChange `json:"changes,omitempty"`
+
+	// ChangeCount is the full number of differing paths, which Changes may truncate.
+	// +optional
+	ChangeCount int32 `json:"changeCount,omitempty"`
+
+	// PersistedInSync is true when the configuration the node would boot with
+	// equals the desired one. The active configuration can differ from it during
+	// a try or after a staged apply.
+	// +optional
+	PersistedInSync bool `json:"persistedInSync,omitempty"`
+
+	// CordonedByController records that this controller cordoned the node,
+	// so it only ever uncordons what it cordoned.
+	// +optional
+	CordonedByController bool `json:"cordonedByController,omitempty"`
+
+	// BootID observed before a reboot was requested, to recognise the node came back.
+	// +optional
+	BootID string `json:"bootID,omitempty"`
+
+	// LastAction is the last Talos action issued for this node in its current phase.
+	// +optional
+	LastAction *NodeAction `json:"lastAction,omitempty"`
+
+	// RebootCount is how many reboots this rollout has issued for the node. The
+	// controller issues at most two without an operator's resume.
+	// +optional
+	RebootCount int32 `json:"rebootCount,omitempty"`
+
+	// Try is the try in flight, from the try apply until the commit lands.
+	// +optional
+	Try *TryStatus `json:"try,omitempty"`
+
+	// TalosVersion the node reported, when known.
+	// +optional
+	TalosVersion string `json:"talosVersion,omitempty"`
+
+	// PhaseStartTime is when the node entered its current phase. Timeouts and
+	// stabilisation periods count from it.
+	// +optional
+	PhaseStartTime *metav1.Time `json:"phaseStartTime,omitempty"`
+
+	// HealthySince is when health checks last started passing continuously.
+	// +optional
+	HealthySince *metav1.Time `json:"healthySince,omitempty"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// MachineConfigSetStatus is the observed state of a MachineConfigSet.
+type MachineConfigSetStatus struct {
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// LastAppliedRevision is the source revision of the last completed rollout.
+	// +optional
+	LastAppliedRevision string `json:"lastAppliedRevision,omitempty"`
+
+	// LastAppliedDigest is the digest of the last completed rollout.
+	// +optional
+	LastAppliedDigest string `json:"lastAppliedDigest,omitempty"`
+
+	// LastHandledResume is the last value of the resume annotation acted on.
+	// +optional
+	LastHandledResume string `json:"lastHandledResume,omitempty"`
+
+	// +optional
+	Rollout *RolloutStatus `json:"rollout,omitempty"`
+
+	// Nodes is bounded by the node set in the source.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	Nodes []NodeStatus `json:"nodes,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=mcs
+// +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.spec.clusterRef.name`
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.rollout.phase`
+// +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.status.rollout.currentNode`
+// +kubebuilder:printcolumn:name="Revision",type=string,JSONPath=`.status.lastAppliedRevision`,priority=1
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// MachineConfigSet applies the machine configuration in a source path to the nodes of one TalosCluster.
+type MachineConfigSet struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   MachineConfigSetSpec   `json:"spec,omitempty"`
+	Status MachineConfigSetStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// MachineConfigSetList is a list of MachineConfigSet.
+type MachineConfigSetList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []MachineConfigSet `json:"items"`
+}

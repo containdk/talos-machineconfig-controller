@@ -1,0 +1,92 @@
+IMG ?= ghcr.io/containdk/talos-machineconfig-controller:dev
+
+# Tools are installed into bin/tools at pinned versions, so a build never
+# depends on what happens to be on the PATH.
+LOCALBIN ?= $(CURDIR)/bin/tools
+
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
+GOLANGCI_LINT_VERSION ?= v2.14.0
+# setup-envtest has no release tags of its own; it follows the controller-runtime release branch.
+SETUP_ENVTEST_VERSION ?= release-0.25
+ENVTEST_K8S_VERSION ?= 1.37.0
+
+# The version is part of each file name, so changing a version above installs it afresh.
+CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen-$(CONTROLLER_TOOLS_VERSION)
+GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+SETUP_ENVTEST ?= $(LOCALBIN)/setup-envtest-$(SETUP_ENVTEST_VERSION)
+
+.DEFAULT_GOAL := help
+
+.PHONY: help
+help: ## Show this help.
+	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n"} /^[a-zA-Z_-]+:.*?##/ {printf "  %-16s %s\n", $$1, $$2} /^##@/ {printf "\n%s\n", substr($$0, 5)}' $(MAKEFILE_LIST)
+
+##@ Development
+
+.PHONY: generate
+generate: controller-gen ## Generate DeepCopy methods for the API types.
+	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./..."
+
+.PHONY: manifests
+manifests: controller-gen ## Generate the CRDs into config/crd/bases and the ClusterRole into config/rbac.
+	$(CONTROLLER_GEN) rbac:roleName=talos-machineconfig-controller crd paths="./..." \
+		output:crd:artifacts:config=config/crd/bases \
+		output:rbac:artifacts:config=config/rbac
+
+.PHONY: fmt
+fmt: ## Run go fmt.
+	go fmt ./...
+
+.PHONY: vet
+vet: ## Run go vet.
+	go vet ./...
+
+.PHONY: lint
+lint: golangci-lint ## Run golangci-lint.
+	$(GOLANGCI_LINT) run ./...
+
+.PHONY: test
+test: setup-envtest ## Run all tests with the race detector against envtest.
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		go test -race ./...
+
+##@ Build
+
+.PHONY: build
+build: ## Build bin/controller and bin/compose.
+	go build -o bin/controller ./cmd/controller
+	go build -o bin/compose ./cmd/compose
+
+.PHONY: docker-build
+docker-build: ## Build the container image, tagged IMG.
+	docker build -t $(IMG) .
+
+.PHONY: clean
+clean: ## Remove bin/, including the installed tools.
+	rm -rf bin/
+
+##@ Tools
+
+.PHONY: controller-gen
+controller-gen: $(CONTROLLER_GEN) ## Install controller-gen into bin/tools.
+$(CONTROLLER_GEN): | $(LOCALBIN)
+	$(call go-install-tool,$@,sigs.k8s.io/controller-tools/cmd/controller-gen,$(CONTROLLER_TOOLS_VERSION))
+
+.PHONY: golangci-lint
+golangci-lint: $(GOLANGCI_LINT) ## Install golangci-lint into bin/tools.
+$(GOLANGCI_LINT): | $(LOCALBIN)
+	$(call go-install-tool,$@,github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: setup-envtest
+setup-envtest: $(SETUP_ENVTEST) ## Install setup-envtest into bin/tools.
+$(SETUP_ENVTEST): | $(LOCALBIN)
+	$(call go-install-tool,$@,sigs.k8s.io/controller-runtime/tools/setup-envtest,$(SETUP_ENVTEST_VERSION))
+
+$(LOCALBIN):
+	mkdir -p $(LOCALBIN)
+
+# go-install-tool installs package $(2) at version $(3) as the file $(1).
+define go-install-tool
+GOBIN=$(LOCALBIN) go install $(2)@$(3)
+mv $(LOCALBIN)/$(notdir $(2)) $(1)
+endef

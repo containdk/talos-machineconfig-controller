@@ -1,0 +1,18 @@
+# The controller's own source: every managed cluster's talos/ directory from the
+# reconciliation repository, and nothing else.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: talos-machineconfig
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: https://forgejo.cna.internal/gitops/gitops
+  ref:
+    branch: main
+  # Forgejo needs credentials. Which Secret this references is open; see docs/operations.md.
+  # secretRef:
+  #   name: <git credentials>
+  sparseCheckout:
+    - reconciliation/clusters/cna1-management/.generated/talos
+    - reconciliation/clusters/cna1-hypervisor0/.generated/talos

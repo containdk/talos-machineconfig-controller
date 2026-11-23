@@ -1,0 +1,4 @@
+name: w1
+role: worker
+zone: z2
+address: 10.0.0.21

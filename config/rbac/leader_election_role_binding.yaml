@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: talos-machineconfig-controller-leader-election
+  namespace: talos-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: talos-machineconfig-controller-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: talos-machineconfig-controller
+    namespace: talos-system

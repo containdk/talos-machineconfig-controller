@@ -1,0 +1,47 @@
+apiVersion: talos.netic.dk/v1alpha1
+kind: TalosCluster
+metadata:
+  name: cna1-hypervisor0
+  namespace: talos-system
+spec:
+  talosconfigSecretRef:
+    name: talosconfig-cna1-hypervisor0
+  kubeconfigSecretRef:
+    name: kubeconfig-cna1-hypervisor0
+  secretsSecretRef:
+    name: talos-secrets-cna1-hypervisor0
+  disruptionBudget:
+    maxUnavailable: 1
+---
+apiVersion: talos.netic.dk/v1alpha1
+kind: MachineConfigSet
+metadata:
+  name: cna1-hypervisor0
+  namespace: talos-system
+spec:
+  clusterRef:
+    name: cna1-hypervisor0
+  # DiffOnly is the default: the controller reports each node's changes in
+  # status.nodes[].changes and applies nothing. Switch to Reconcile once the
+  # changes are the ones expected.
+  mode: DiffOnly
+  sourceRef:
+    kind: GitRepository
+    name: talos-machineconfig
+    namespace: flux-system
+  path: reconciliation/clusters/cna1-hypervisor0/.generated/talos
+  interval: 10m
+  rollout:
+    rebootPolicy: Manual
+    drain:
+      # Draining a hypervisor live-migrates its VMs, so the timeout is sized for migration.
+      timeout: 30m
+    healthChecks:
+      timeout: 10m
+      stabilizationPeriod: 30s
+      checks:
+        - apiVersion: apps/v1
+          kind: DaemonSet
+          namespace: netic-cilium-system
+          name: cilium
+          expr: "object.status.numberReady == object.status.desiredNumberScheduled"

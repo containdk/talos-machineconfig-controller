@@ -1,0 +1,4 @@
+name: cp1
+role: controlplane
+zone: z1
+address: 10.0.0.11
