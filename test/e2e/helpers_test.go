@@ -145,11 +145,11 @@ func (e *environment) pushImage(ctx context.Context) error {
 // cluster under the controller.
 func (e *environment) adopt(ctx context.Context) error {
 	for _, n := range e.nodes {
-		cfg, err := e.talosctl(ctx, "-n", n.IP, "read", "/system/state/config.yaml")
+		cfg, err := e.machineConfig(ctx, n, "v1alpha1")
 		if err != nil {
 			return err
 		}
-		e.adopted[n.Name] = []byte(cfg)
+		e.adopted[n.Name] = cfg
 	}
 	cpFile := filepath.Join(e.dir, "controlplane.yaml")
 	if err := os.WriteFile(cpFile, e.adopted[e.controlPlane().Name], 0o600); err != nil {
@@ -369,6 +369,20 @@ images:
 	}
 	_, err = e.kubectl(ctx, "-n", controllerNamespace, "rollout", "status", "deployment/talos-machineconfig-controller", "--timeout=5m")
 	return err
+}
+
+// machineConfig reads a node's MachineConfig resource: id v1alpha1 is the
+// active configuration, persistent the one the next boot loads. A metal node
+// keeps no config.yaml on a filesystem talosctl can read, so it comes from the API.
+func (e *environment) machineConfig(ctx context.Context, n node, id string) ([]byte, error) {
+	out, err := e.talosctl(ctx, "-n", n.IP, "get", "machineconfig", id, "-o", "jsonpath={.spec}")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil, fmt.Errorf("node %s returned an empty %s MachineConfig", n.Name, id)
+	}
+	return []byte(out), nil
 }
 
 // configVersions returns the resource versions of a node's active and

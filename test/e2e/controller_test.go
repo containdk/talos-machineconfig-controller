@@ -164,9 +164,9 @@ func testApprovedReboot(t *testing.T) {
 	assert.Contains(t, nodeStatus(set, cp.Name).Message, "never reboots the node it runs on")
 	assert.Equal(t, nodeStatus(set, cp.Name).RebootCount, int32(0), "control plane reboots")
 
-	persisted, err := env.talosctl(t.Context(), "-n", worker.IP, "read", "/system/state/config.yaml")
+	persisted, err := env.machineConfig(t.Context(), worker, "persistent")
 	require.NoError(t, err)
-	assert.Contains(t, persisted, "E2E_MARKER")
+	assert.Contains(t, string(persisted), "E2E_MARKER")
 	assert.False(t, nodeUnschedulable(t, worker.Name), "worker cordoned after the reboot")
 }
 
