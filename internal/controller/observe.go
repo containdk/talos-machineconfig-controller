@@ -145,7 +145,9 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	persisted, err := tcl.PersistedConfig(ctx, addr)
 	switch {
 	case errors.Is(err, talos.ErrNotPersisted):
-		o.PersistedInSync = false
+		// An installed node has none until its first no-reboot or staged
+		// apply after boot; Decide settles what that means.
+		o.PersistedMissing = true
 	case err != nil:
 		return o, addr, fmt.Sprintf("reading persisted machine configuration: %v", err), false
 	default:

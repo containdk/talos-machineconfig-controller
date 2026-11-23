@@ -49,6 +49,10 @@ type Observation struct {
 	// boots with, equals the desired one. During a try the active one matches
 	// and this does not; after a staged apply it is the other way round.
 	PersistedInSync bool
+	// PersistedMissing is true when the node has no persisted MachineConfig
+	// resource. Decide then works PersistedInSync out itself, see
+	// resolveMissingPersisted.
+	PersistedMissing bool
 	// NeedsReboot is true when the difference contains Reboot-class paths.
 	NeedsReboot bool
 	// RebootPaths are the Reboot-class paths, at most 10.

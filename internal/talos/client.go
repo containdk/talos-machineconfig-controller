@@ -213,8 +213,8 @@ func (c *client) MachineConfig(ctx context.Context, node string) ([]byte, error)
 
 // PersistedConfig returns the bytes of the persistent MachineConfig
 // resource, encoded as MachineConfig returns the active one: the bytes
-// submitted by the apply that persisted it. A node without one, which is a
-// node in maintenance mode, yields ErrNotPersisted.
+// submitted by the apply that persisted it. A node without one yields
+// ErrNotPersisted.
 func (c *client) PersistedConfig(ctx context.Context, node string) ([]byte, error) {
 	return c.readConfig(ctx, node, "read persisted machine config", configres.PersistentID)
 }

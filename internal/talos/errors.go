@@ -69,9 +69,9 @@ func wrapApplyError(node, op string, err error) error {
 	return err
 }
 
-// notPersisted maps a COSI not-found to ErrNotPersisted. Talos keeps the
-// persistent MachineConfig only once a configuration has been applied, so
-// a node in maintenance mode has none.
+// notPersisted maps a COSI not-found to ErrNotPersisted. Talos creates the
+// persistent MachineConfig on a no-reboot or staged apply, and not when a
+// node boots with its STATE partition as the only source.
 func notPersisted(err error) error {
 	if state.IsNotFoundError(err) {
 		return ErrNotPersisted
