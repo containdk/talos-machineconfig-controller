@@ -5,6 +5,8 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+    # labeled lets adding e2e-qemu start the QEMU job.
+    types: [ opened, synchronize, reopened, labeled ]
   workflow_dispatch:
   schedule:
     # Weekly, so the QEMU scenarios run even when no pull request asks for them.
