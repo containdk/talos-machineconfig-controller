@@ -80,8 +80,7 @@ The controller reaches a cluster through a `component-*` repository and a distri
 First draft.
 The API types and the package contracts are in place.
 The implementation behind them is in progress.
-The end-to-end tests run it against Talos in Docker: adoption, `DiffOnly` reporting and the approval gate.
-The live commit and the reboot need the QEMU run, which has not passed yet.
+The end-to-end tests run it against Talos v1.14.5 clusters in Docker and QEMU: adoption, `DiffOnly` reporting, a live try and commit, the approval gate, and an approved drain and reboot of a worker.
 The open questions in [docs/plan.md][plan] section 17 are still open.
 
 [architecture]: docs/architecture.md
