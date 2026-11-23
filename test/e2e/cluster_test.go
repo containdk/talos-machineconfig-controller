@@ -110,7 +110,7 @@ endpoints:
 		return err
 	}
 
-	show, err := command(ctx, nil, "talosctl", "cluster", "show", "--name", e.name, "--state", e.stateDir())
+	show, err := command(ctx, nil, "talosctl", "cluster", "show", "--provisioner", e.prov.name(), "--name", e.name, "--state", e.stateDir())
 	if err != nil {
 		return err
 	}
