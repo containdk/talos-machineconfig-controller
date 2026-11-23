@@ -16,7 +16,7 @@ const (
 	// Reboot changes take effect only after a reboot. Unknown paths are Reboot.
 	Reboot Class = "Reboot"
 	// Ignored changes have no effect on an installed node, such as machine.install.
-	// They are still applied, because tuppr reads machine.install.image from the node.
+	// They are still applied, because tuppr reads the installer image from the node.
 	Ignored Class = "Ignored"
 )
 

@@ -29,7 +29,7 @@ The table in `internal/diff/classify.go` maps a prefix to a class. The lookup ke
 | Prefix | Justification |
 | :--- | :--- |
 | `machine.install` | Read only by the install sequence in `internal/app/machined/pkg/runtime/v1alpha1/v1alpha1_sequencer.go` and `v1alpha1_sequencer_tasks.go`, which runs on a node that is not installed, and by upgrades that pass their own image. Still applied, because tuppr reads `machine.install.image` from the node. |
-| `UnattendedInstallConfig` | `internal/app/machined/pkg/controllers/runtime/unattended_install.go` returns early with the installed phase when the node is already installed. |
+| `UnattendedInstallConfig` | `internal/app/machined/pkg/controllers/runtime/unattended_install.go` returns early with the installed phase when the node is already installed. Still applied, because tuppr reads `installer.image` from this document before `machine.install.image`. |
 
 ## 5. Live entries in the v1alpha1 document
 
