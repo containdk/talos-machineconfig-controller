@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/diff"
 	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
 )
 
@@ -150,6 +151,19 @@ func (e *environment) adopt(ctx context.Context) error {
 			return err
 		}
 		e.adopted[n.Name] = cfg
+		// The controller treats a node as in sync only when both slots match,
+		// so report any difference between them, by path only.
+		persisted, err := e.machineConfig(ctx, n, "persistent")
+		if err != nil {
+			return err
+		}
+		res, err := diff.Compare(cfg, persisted)
+		if err != nil {
+			return fmt.Errorf("node %s: compare the active and persisted configuration: %w", n.Name, err)
+		}
+		for _, c := range res.Changes {
+			log.Printf("e2e: node %s: persisted configuration differs from the active one at %s (%s)", n.Name, c.Path, c.Class)
+		}
 	}
 	cpFile := filepath.Join(e.dir, "controlplane.yaml")
 	if err := os.WriteFile(cpFile, e.adopted[e.controlPlane().Name], 0o600); err != nil {
