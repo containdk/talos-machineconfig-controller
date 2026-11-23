@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -152,8 +153,14 @@ func (e *environment) adopt(ctx context.Context) error {
 		}
 		e.adopted[n.Name] = cfg
 		// The controller treats a node as in sync only when both slots match,
-		// so report any difference between them, by path only.
+		// so report any difference between them, by path only. A node that
+		// booted from its STATE partition has no persisted resource at all,
+		// which decision 21 covers.
 		persisted, err := e.machineConfig(ctx, n, "persistent")
+		if errors.Is(err, errNotFound) {
+			log.Printf("e2e: node %s has no persisted MachineConfig", n.Name)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -385,12 +392,17 @@ images:
 	return err
 }
 
+var errNotFound = errors.New("not found")
+
 // machineConfig reads a node's MachineConfig resource: id v1alpha1 is the
 // active configuration, persistent the one the next boot loads. A metal node
 // keeps no config.yaml on a filesystem talosctl can read, so it comes from the API.
 func (e *environment) machineConfig(ctx context.Context, n node, id string) ([]byte, error) {
 	out, err := e.talosctl(ctx, "-n", n.IP, "get", "machineconfig", id, "-o", "jsonpath={.spec}")
 	if err != nil {
+		if strings.Contains(err.Error(), "code = NotFound") {
+			return nil, fmt.Errorf("node %s: %s MachineConfig: %w", n.Name, id, errNotFound)
+		}
 		return nil, err
 	}
 	if strings.TrimSpace(out) == "" {

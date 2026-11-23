@@ -164,9 +164,11 @@ func testApprovedReboot(t *testing.T) {
 	assert.Contains(t, nodeStatus(set, cp.Name).Message, "never reboots the node it runs on")
 	assert.Equal(t, nodeStatus(set, cp.Name).RebootCount, int32(0), "control plane reboots")
 
-	persisted, err := env.machineConfig(t.Context(), worker, "persistent")
+	// After the reboot the node runs what was staged; it booted from STATE, so
+	// it has no persisted resource to read.
+	active, err := env.machineConfig(t.Context(), worker, "v1alpha1")
 	require.NoError(t, err)
-	assert.Contains(t, string(persisted), "E2E_MARKER")
+	assert.Contains(t, string(active), "E2E_MARKER")
 	assert.False(t, nodeUnschedulable(t, worker.Name), "worker cordoned after the reboot")
 }
 
