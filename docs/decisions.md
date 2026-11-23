@@ -339,5 +339,36 @@ Both holds show in the node message and the rollout message.
 A configuration rollout and a Talos upgrade no longer touch a node at the same time.
 A configuration composed for the next Talos version reaches a node only after tuppr has taken it there.
 
+## 20. Talos upgrades stay with tuppr, and the version is one input in Git
+
+**Context.**
+The contain-iaas decision record `hypervisor-capi-alternative.md` gave Talos and Kubernetes version upgrades to tuppr before this controller existed.
+Now that the controller applies machine configuration over the same Talos API, the split was reviewed against tuppr and kangal-patch, two community controllers that upgrade Talos.
+We do not maintain what the community already maintains.
+
+**Decision.**
+Talos OS upgrades stay with tuppr, and this controller does not upgrade Talos.
+tuppr handles the A/B partition switch, pre-pulls the installer, runs each upgrade from a node other than the one it upgrades, and has maintenance windows, hooks and Alertmanager silences.
+It is actively maintained.
+
+The Talos version is one input in Git.
+The rendering step writes it into the composed installer image and into the `TalosUpgrade` alike, so the two cannot disagree.
+tuppr takes the installer image from the node, from `UnattendedInstallConfig` when present and from `machine.install.image` otherwise, and replaces only its tag.
+The controller applies both documents as ignored changes, so the site's installer repository is on the node before tuppr reads it.
+Decision 19 orders the two: tuppr upgrades a node, then the controller applies the configuration composed for the new version.
+
+Kubernetes component upgrades stay with tuppr for now.
+Whether this controller takes them over is open in [plan.md][plan] section 17.
+
+**Consequences.**
+A `KubernetesUpgrade` runs `talosctl upgrade-k8s`, which rewrites the kubelet and control-plane images in every node's machine configuration outside Git.
+When it completes, the hold lifts, and a Git copy that still names the old images would be applied as a live change, downgrading the kubelet and the control plane.
+The controller therefore needs a Kubernetes version hold beside the Talos one, [plan.md][plan] section 9.5, and the Kubernetes version has to be one input in Git as well.
+
+Coordination runs one way.
+tuppr holds for nothing outside itself and can start an upgrade during a drain or a reboot by this controller.
+
+Moving Kubernetes upgrades into this controller would amend the contain-iaas decision record.
+
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

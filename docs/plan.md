@@ -366,6 +366,10 @@ For a Management Cluster with several control planes, the controller prefers to 
 
 tuppr and this controller act on the same nodes and know nothing of each other, so the controller holds while tuppr is at work. A `TalosUpgrade` or `KubernetesUpgrade` in the target cluster in any phase other than completed or failed, and not suspended, holds every new step: nothing is dry-run, tried, drained or rebooted until it finishes, while a node already mid-try or mid-reboot finishes. A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in preflight for the upgrade. Both holds show in the node and rollout messages.
 
+Not built yet: a Kubernetes version hold. tuppr's `KubernetesUpgrade` rewrites the kubelet and control-plane images on the nodes outside Git, so once it completes, a Git copy that lags would downgrade them as a live change. A node whose kubelet version differs from the tag of its composed kubelet image waits in preflight when the composed version is newer, and pauses with a downgrade reason when it is older. A change to the control-plane images is held the same way against the version the API server runs. Decision 20 records why.
+
+tuppr holds for nothing outside itself, so it can start an upgrade during this controller's drain or reboot. Section 17 lists the ways to close that.
+
 ## 10. Health checks
 
 Built in:
@@ -502,7 +506,7 @@ The composer binary ships in the same image as the controller, so one tag pins b
 
 ## 16. Out of scope
 
-Talos and Kubernetes upgrades (tuppr), provisioning and bootstrap (bob, Scoop), patch rendering (Conductor and the cluster type), composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
+Talos upgrades (tuppr, decision 20), Kubernetes upgrades (tuppr, until section 17 decides otherwise), provisioning and bootstrap (bob, Scoop), patch rendering (Conductor and the cluster type), composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
 
 ## 17. Open questions
 
@@ -517,7 +521,6 @@ Talos and Kubernetes upgrades (tuppr), provisioning and bootstrap (bob, Scoop), 
 Raised while building the first draft:
 
 1. Talos applies bootstrap manifests (inline and extra manifests, CNI, CoreDNS, proxy) only when the object does not exist yet, so a change to them reaches the cluster neither live nor through a reboot. They are classified as needing a reboot today. They need either a fourth diff class or a move out of machine configuration into Flux.
-1. Talos 1.14 generation writes the installer image into `UnattendedInstallConfig`, not `machine.install`. Check which one tuppr reads for its upgrade target.
 1. Public certificates are tokenized too. Leaving them in clear would put the placeholder certificates into Git and onto nodes.
 1. A secrets bundle with an AES-CBC encryption secret cannot be resolved. Confirm the cna1 bundle uses secretbox.
 1. A rollout restarted by drift has the same digest as the approved one, so an approval still in spec allows another reboot. Decide whether an approval is consumed by its rollout.
@@ -527,6 +530,13 @@ Raised while building the first draft:
 1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.
 1. From the comparison with Omni: an explicit check that a node is in maintenance mode, which today is only kept safe by its configuration read failing, and a per-node hold an operator can set to keep one node out of every rollout.
 
+Raised by the review of tuppr and kangal-patch, decision 20:
+
+1. Whether this controller takes Kubernetes component upgrades over from tuppr. The images are live configuration that is already in Git, and applying them here would stop `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs three things: control planes before workers when a diff changes Kubernetes images, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits the pipeline better than the controller. A yes amends `hypervisor-capi-alternative.md` in contain-iaas.
+1. How tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
+1. A preflight check against the Talos and Kubernetes support matrix, as kangal-patch has, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
+1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller.
+
 ## 18. Working instructions
 
 Work incrementally. Phase 0 and Phase 1 come first and end in a decision record, a bob pull request and a contain-tekton pull request. Do not start the controller until the contract is merged.
@@ -534,3 +544,27 @@ Work incrementally. Phase 0 and Phase 1 come first and end in a decision record,
 For each phase: a short design, the interfaces, the smallest increment, tests, lint and build, unresolved assumptions, and the next step. Prefer the Talos machinery and controller-runtime over shelling out. Keep `docs/decisions.md` in the controller's area for implementation choices; platform decisions go to contain-iaas.
 
 Definition of done for release 1: configuration changes merged to `main`, whether from a bootstrap build or from the enablement pipeline, reach every node of the Management Cluster and of each Hypervisor Cluster, without a reboot where Talos allows it and through an approved drain and reboot where it does not; drift is detected and corrected within the documented rules; no reboot ever happens without an approval for that exact change; and rollouts survive controller restarts.
+
+## 19. Publishing the project
+
+The intent is to publish the controller under its Apache-2.0 licence once it is more mature. What makes it worth publishing is its scope: tuppr and kangal-patch upgrade Talos versions, and nothing in the community applies Talos machine configuration from Git to running nodes outside a commercial product. Keeping versions with tuppr, decision 20, keeps the project complementary to tuppr instead of competing with it.
+
+Gates before the repository goes public:
+
+1. The controller has run against a real Talos cluster through Phase 6 acceptance.
+1. The Kubernetes version hold in section 9.5 is built.
+1. The neutrality work below is done.
+
+| Area | Today | Needed |
+| :--- | :--- | :--- |
+| Token grammar and layout | `${bootstrap-secret:<group>.<key>}` follows bob's `bootstrap-secrets.yaml`, and the layout under `reconciliation/clusters/<cluster>/.generated/talos/` follows the reconciliation repository. | Document the token families, `node.yaml` and the directory layout as a general contract, with the `bootstrap-secret` family optional. Accept configurations without tokens, and a cluster Secret format that someone without bob can produce. |
+| Composer | `cmd/compose` is written for the Tekton enablement task and Conductor's per-node patches. | Keep it in the image, documented as one optional way to produce the contract. |
+| Terms and links | The docs speak of the Management Cluster, Hypervisor Clusters, the ZoneGroup, Tier 0, bob, Conductor and the enablement pipeline, and link into contain-iaas. | Describe a management cluster that manages Talos clusters. Move the Contain deployment to a page of its own, and replace links into contain-iaas with the facts they stand for. |
+| Instance facts | The plan, samples and operations pages name cna1, its Talos version and its single control-plane Management Cluster. | Remove them. State the single control-plane rule for any cluster the controller runs on. `config/samples/` holds generic objects. |
+| Source namespace | Section 12 fixes the source namespace to the Management Cluster's Forgejo. | Make the trusted source namespaces configuration with a safe default, as `internal/source` already allows. |
+| Integration tests | Section 14 runs disposable clusters through bob's QEMU simulation. | A harness anyone can run, such as `talosctl cluster create`. |
+| Agent and contributor rules | `AGENTS.md` defers to the containdk workspace and `contain-iaas/AGENTS.md`. | Self-contained contribution rules: commits, comments, testing and the safety rules. |
+| API group | `talos.netic.dk`. | Decide before outside users depend on `v1alpha1`. It can stay if Netic publishes the project. |
+| Decision record and security notes | `docs/decisions.md` and `docs/security.md` refer to Tier 0 controls and contain-iaas records. | Keep the reasoning, and drop the platform-specific controls and instance facts. |
+
+The `component-*` repository that packages the controller for Contain distributions stays internal.
