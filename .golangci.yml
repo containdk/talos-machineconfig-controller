@@ -2,6 +2,9 @@ version: "2"
 
 run:
   timeout: 10m
+  # Lint the end-to-end tests too.
+  build-tags:
+    - e2e
 
 linters:
   default: none

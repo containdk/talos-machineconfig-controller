@@ -50,6 +50,16 @@ test: setup-envtest ## Run all tests with the race detector against envtest.
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 		go test -race ./...
 
+# E2E_PROVISIONER=qemu adds the reboot scenarios. QEMU networking needs root,
+# so only the compiled test binary runs under sudo. See test/e2e/README.md.
+E2E_PROVISIONER ?= docker
+E2E_SUDO := $(if $(filter qemu,$(E2E_PROVISIONER)),sudo -E env "PATH=$$PATH",env)
+
+.PHONY: test-e2e
+test-e2e: ## Run the end-to-end tests against a disposable Talos cluster.
+	go test -c -tags e2e -o bin/e2e.test ./test/e2e
+	cd test/e2e && $(E2E_SUDO) E2E_PROVISIONER=$(E2E_PROVISIONER) ../../bin/e2e.test -test.v -test.count=1 -test.timeout=60m
+
 ##@ Build
 
 .PHONY: build

@@ -1,0 +1,30 @@
+# The controller as the end-to-end tests install it. The test wraps this
+# directory in a kustomization that sets the image.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../config/default
+patches:
+  # One replica on the control plane: the controller never reboots the node it
+  # runs on, so it has to stay off the worker the tests reboot.
+  - target:
+      kind: Deployment
+      name: talos-machineconfig-controller
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value:
+          node-role.kubernetes.io/control-plane: ""
+      - op: add
+        path: /spec/template/spec/tolerations
+        value:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+            effect: NoSchedule
+      # Every run pushes the same tag.
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always

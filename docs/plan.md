@@ -456,7 +456,7 @@ envtest: CRD validation, reconciliation, conditions, watches, lease behaviour.
 
 Fake Talos and Kubernetes clients: timeouts, partial failures, restarts, temporary unavailability, revision change during rollout.
 
-Disposable Talos clusters, through bob's QEMU simulation, for integration. Scenarios:
+Disposable Talos clusters, created with `talosctl cluster create`, for integration. `make test-e2e` runs them, and `test/e2e/README.md` describes the harness. The Docker provisioner runs anywhere Docker does, but Talos in a container cannot reboot and has no boot ID, so it covers scenarios 1 and 3. The QEMU provisioner needs root and adds 2, and 4 on the worker; the control plane also runs the controller there, so it pauses on the controller-node gate instead of rebooting. The other scenarios are not built yet. Scenarios:
 
 1. No change.
 1. Non-disruptive change on a worker and on a control plane.
@@ -562,7 +562,7 @@ Gates before the repository goes public:
 | Terms and links | The docs speak of the Management Cluster, Hypervisor Clusters, the ZoneGroup, Tier 0, bob, Conductor and the enablement pipeline, and link into contain-iaas. | Describe a management cluster that manages Talos clusters. Move the Contain deployment to a page of its own, and replace links into contain-iaas with the facts they stand for. |
 | Instance facts | The plan, samples and operations pages name cna1, its Talos version and its single control-plane Management Cluster. | Remove them. State the single control-plane rule for any cluster the controller runs on. `config/samples/` holds generic objects. |
 | Source namespace | Section 12 fixes the source namespace to the Management Cluster's Forgejo. | Make the trusted source namespaces configuration with a safe default, as `internal/source` already allows. |
-| Integration tests | Section 14 runs disposable clusters through bob's QEMU simulation. | A harness anyone can run, such as `talosctl cluster create`. |
+| Integration tests | `make test-e2e` creates disposable clusters with `talosctl cluster create`, Docker or QEMU, and adopts what they run. | Nothing for publishing. Section 14 lists the scenarios still to build. |
 | Agent and contributor rules | `AGENTS.md` defers to the containdk workspace and `contain-iaas/AGENTS.md`. | Self-contained contribution rules: commits, comments, testing and the safety rules. |
 | API group | `talos.netic.dk`. | Decide before outside users depend on `v1alpha1`. It can stay if Netic publishes the project. |
 | Decision record and security notes | `docs/decisions.md` and `docs/security.md` refer to Tier 0 controls and contain-iaas records. | Keep the reasoning, and drop the platform-specific controls and instance facts. |
