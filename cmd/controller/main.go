@@ -73,6 +73,9 @@ func run() error {
 		// The cluster Secrets hold Talos PKI. Cache only the controller's own namespace.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {Namespaces: map[string]cache.Config{namespace: {}}},
+			// Rollout snapshots live here, and RBAC grants ConfigMaps in no
+			// other namespace, so a cluster-wide informer is refused.
+			&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{namespace: {}}},
 		}},
 		Metrics:                 metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress:  probeAddr,
