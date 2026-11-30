@@ -538,13 +538,13 @@ Status: the end-to-end tests cover the approval gate and an approved drain and r
 | :--- | :--- | :--- |
 | Token grammar and layout | `${bootstrap-secret:<group>.<key>}` follows bob's `bootstrap-secrets.yaml`, and the layout under `reconciliation/clusters/<cluster>/.generated/talos/` follows the reconciliation repository. | Document the token families, `node.yaml` and the directory layout as a general contract, with the `bootstrap-secret` family optional. Accept configurations without tokens, and a cluster Secret format that someone without bob can produce. |
 | Composer | `cmd/compose` is written for the Tekton enablement task and Conductor's per-node patches. | Keep it in the image, documented as one optional way to produce the contract. |
-| Terms and links | The docs speak of the Management Cluster, Hypervisor Clusters, the ZoneGroup, Tier 0, bob, Conductor and the enablement pipeline, and link into contain-iaas. | Describe a management cluster that manages Talos clusters. Move the Contain deployment to a page of its own, and replace links into contain-iaas with the facts they stand for. |
-| Instance facts | The plan, samples and operations pages name cna1, its Talos version and its single control-plane Management Cluster. | Remove them. State the single control-plane rule for any cluster the controller runs on. `config/samples/` holds generic objects. |
+| Terms and links | Done: the documentation describes a management cluster that manages Talos clusters, and `docs/contain.md` describes the Contain deployment. | Nothing. |
+| Instance facts | Done: no page names a Contain site, and `config/samples/` holds generic objects. | Nothing. |
 | Source namespace | Done: `--allowed-source-namespaces`, section 12. | Nothing. |
 | Integration tests | `make test-e2e` creates disposable clusters with `talosctl cluster create`, Docker or QEMU, and adopts what they run. | Nothing for publishing. Section 14 lists the scenarios still to build. |
 | Agent and contributor rules | `AGENTS.md` defers to the containdk workspace and `contain-iaas/AGENTS.md`. | Self-contained contribution rules: commits, comments, testing and the safety rules. |
 | API group | `talos.netic.dk`. | Nothing: it stays, because Netic publishes the project. |
-| Decision record and security notes | `docs/decisions.md` and `docs/security.md` refer to Tier 0 controls and contain-iaas records. | Keep the reasoning, and drop the platform-specific controls and instance facts. |
+| Decision record and security notes | Done: the decisions keep their reasoning and say where they follow from the Contain deployment. | Nothing. |
 
 The `component-*` repository that packages the controller for Contain distributions stays internal.
 
