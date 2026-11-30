@@ -1,6 +1,6 @@
-// Package machineconfig is the contract between the programs that write machine
-// configuration into the reconciliation repository (bob at bootstrap, the
-// composer task in the enablement pipeline) and the controller that applies it.
+// Package machineconfig is the contract between whatever writes machine
+// configuration into Git and the controller that applies it. docs/contract.md
+// describes it for people writing that configuration by other means.
 //
 // It owns the on-disk layout, the token grammar, the list of secret-bearing
 // fields, tokenization and resolution, and composition from patches.
@@ -8,10 +8,10 @@ package machineconfig
 
 import "errors"
 
-// Layout of one cluster's directory in the reconciliation repository:
+// Layout of one cluster's directory, under the path a MachineConfigSet names:
 //
-//	reconciliation/clusters/<cluster>/.generated/talos/<node>/machineconfig.yaml
-//	reconciliation/clusters/<cluster>/.generated/talos/<node>/node.yaml
+//	<path>/<node>/machineconfig.yaml
+//	<path>/<node>/node.yaml
 const (
 	// MachineConfigFile is the complete, tokenized machine configuration of a node.
 	MachineConfigFile = "machineconfig.yaml"
@@ -27,7 +27,7 @@ const (
 	RoleWorker       Role = "worker"
 )
 
-// Node is the content of node.yaml. The cluster type renders it as chart output.
+// Node is the content of node.yaml.
 type Node struct {
 	// Name is the node name, equal to its Kubernetes Node name.
 	Name string `json:"name"`
