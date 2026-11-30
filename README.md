@@ -49,7 +49,7 @@ Two namespaced kinds in `talos.netic.dk/v1alpha1`:
 
 ## 3. Development
 
-Requirements: Go as pinned in `go.mod`, Docker for the image.
+Requirements: Go as pinned in `go.mod`, Docker for the image, and `talosctl` and `kubectl` for `make test-e2e`.
 The Makefile installs controller-gen, golangci-lint and setup-envtest into `bin/tools` at pinned versions.
 
 | Target | Does |
@@ -59,6 +59,7 @@ The Makefile installs controller-gen, golangci-lint and setup-envtest into `bin/
 | `make fmt`, `make vet` | Runs `go fmt` and `go vet`. |
 | `make lint` | Runs golangci-lint with `.golangci.yml`. |
 | `make test` | Runs `go test -race ./...` with `KUBEBUILDER_ASSETS` pointing at envtest binaries for Kubernetes 1.37. |
+| `make test-e2e` | Creates a Talos cluster in Docker, installs the controller and runs it through rollouts. `E2E_PROVISIONER=qemu` adds the reboot scenarios. See [test/e2e/README.md][e2e]. |
 | `make build` | Builds `bin/controller` and `bin/compose`. |
 | `make docker-build` | Builds the image. Set `IMG` to change the tag. |
 
@@ -78,9 +79,11 @@ The controller reaches a cluster through a `component-*` repository and a distri
 
 First draft.
 The API types and the package contracts are in place.
-The implementation behind them is in progress and nothing has run against a Talos cluster yet.
+The implementation behind them is in progress.
+The end-to-end tests run it against Talos v1.14.5 clusters in Docker and QEMU: adoption, `DiffOnly` reporting, a live try and commit, the approval gate, and an approved drain and reboot of a worker.
 The open questions in [docs/plan.md][plan] section 17 are still open.
 
 [architecture]: docs/architecture.md
 [plan]: docs/plan.md
 [samples]: config/samples/
+[e2e]: test/e2e/README.md
