@@ -6,13 +6,17 @@ import (
 
 	"github.com/neticdk/go-stdlib/assert"
 	"github.com/neticdk/go-stdlib/require"
+	"github.com/siderolabs/talos/pkg/machinery/version"
 )
 
 func TestTalosVersion(t *testing.T) {
 	composed, err := Compose(composeOpts(RoleWorker, "v1.14", testRealBundle(t), testPatchesResolved(t)))
 	require.NoError(t, err)
 	base := string(composed)
-	require.Contains(t, base, ":v1.14.1")
+	// Compose tags the default installer with the machinery module's own
+	// release, so the expected tag moves with every machinery update.
+	tag := ":" + version.Tag
+	require.Contains(t, base, tag)
 	// The 1.14 contract puts the installer image in UnattendedInstallConfig,
 	// not machine.install, so this is the document the version comes from.
 	require.Contains(t, base, "kind: UnattendedInstallConfig")
@@ -23,19 +27,19 @@ func TestTalosVersion(t *testing.T) {
 		cfg  string
 		want string
 	}{
-		{name: "installer image tag of the unattended install document", cfg: base, want: "v1.14.1"},
+		{name: "installer image tag of the unattended install document", cfg: base, want: version.Tag},
 		{
 			name: "site build suffix is dropped",
-			cfg:  strings.ReplaceAll(base, ":v1.14.1", ":v1.13.5-1"),
+			cfg:  strings.ReplaceAll(base, tag, ":v1.13.5-1"),
 			want: "v1.13.5",
 		},
 		{
 			name: "machine.install of the v1alpha1 document wins when present",
-			cfg: strings.Replace(strings.ReplaceAll(base, ":v1.14.1", ":latest"),
+			cfg: strings.Replace(strings.ReplaceAll(base, tag, ":latest"),
 				"machine:\n", "machine:\n    install:\n        image: ghcr.io/example/installer:v1.14.3\n", 1),
 			want: "v1.14.3",
 		},
-		{name: "no version in the tag", cfg: strings.ReplaceAll(base, ":v1.14.1", ":latest"), want: ""},
+		{name: "no version in the tag", cfg: strings.ReplaceAll(base, tag, ":latest"), want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
