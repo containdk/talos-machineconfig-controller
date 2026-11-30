@@ -536,7 +536,7 @@ Gates before the repository goes public:
 1. The Kubernetes version hold in section 9.5 is built.
 1. The neutrality work below is done.
 
-Status: the end-to-end tests cover the approval gate and an approved drain and reboot on QEMU, but not the stale approval, a drain blocked by a PodDisruptionBudget, a node that does not return, or an existing cordon. The Kubernetes version hold is not built. The neutrality work has started.
+Status: the end-to-end tests cover the approval gate and an approved drain and reboot on QEMU, but not the stale approval, a drain blocked by a PodDisruptionBudget, a node that does not return, or an existing cordon. The Kubernetes version hold is built, decision 22. The neutrality work is done except the agent and contributor rules.
 
 | Area | Today | Needed |
 | :--- | :--- | :--- |
