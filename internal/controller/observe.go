@@ -138,6 +138,13 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	o.NeedsReboot = res.RequiresReboot()
 	o.RebootPaths = res.RebootPaths(maxRebootPaths)
 	o.Changes, o.ChangeCount = configChanges(res)
+	// Decide needs the images talosctl upgrade-k8s wrote on the node, which a
+	// configuration without images would drop.
+	active, err := r.KubernetesVersions(actual)
+	if err != nil {
+		return o, addr, fmt.Sprintf("reading Kubernetes versions of the active machine configuration: %v", err), false
+	}
+	o.ActiveKubernetes = componentVersions(active)
 
 	// The persisted slot is what the node boots with. It differs from the
 	// active one during a try and after a staged apply, and Decide reads it to
@@ -192,16 +199,17 @@ func (r *MachineConfigSetReconciler) observeKube(ctx context.Context, kc kuberne
 	}
 	o.KubeReady = st.Exists && st.Ready && len(st.Problems) == 0
 	o.Unschedulable = st.Unschedulable
+	o.KubeletVersion = st.KubeletVersion
 	if !o.EtcdMember {
 		return ""
 	}
 	// Node Ready only says the kubelet runs; a control plane is verified by its
 	// API server. Without the Kubernetes API it stays false.
-	ready, err := kc.APIServerReady(ctx, name)
+	as, err := kc.APIServer(ctx, name)
 	if err != nil {
 		return fmt.Sprintf("kube-apiserver: %v", err)
 	}
-	o.APIServerReady = ready
+	o.APIServerReady, o.APIServerVersion = as.Ready, as.Version
 	return ""
 }
 

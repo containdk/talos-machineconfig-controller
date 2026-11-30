@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -54,7 +55,11 @@ func (k *cluster) Node(ctx context.Context, name string) (NodeState, error) {
 }
 
 func nodeState(node *corev1.Node) NodeState {
-	s := NodeState{Exists: true, Unschedulable: node.Spec.Unschedulable}
+	s := NodeState{
+		Exists:         true,
+		Unschedulable:  node.Spec.Unschedulable,
+		KubeletVersion: kubeletVersion(node.Status.NodeInfo.KubeletVersion),
+	}
 	for _, c := range node.Status.Conditions {
 		if c.Type == corev1.NodeReady {
 			s.Ready = c.Status == corev1.ConditionTrue
@@ -122,7 +127,7 @@ const (
 	apiServerLabelValue = "kube-apiserver"
 )
 
-func (k *cluster) APIServerReady(ctx context.Context, name string) (bool, error) {
+func (k *cluster) APIServer(ctx context.Context, name string) (APIServerState, error) {
 	var pods corev1.PodList
 	err := k.c.List(ctx, &pods,
 		client.InNamespace(metav1.NamespaceSystem),
@@ -130,14 +135,57 @@ func (k *cluster) APIServerReady(ctx context.Context, name string) (bool, error)
 		client.MatchingFields{podNodeNameField: name},
 	)
 	if err != nil {
-		return false, fmt.Errorf("listing kube-apiserver pods on node %s: %w", name, err)
+		return APIServerState{}, fmt.Errorf("listing kube-apiserver pods on node %s: %w", name, err)
 	}
+	var s APIServerState
 	for i := range pods.Items {
-		if podRunningAndReady(&pods.Items[i]) {
-			return true, nil
+		p := &pods.Items[i]
+		v := apiServerVersion(p)
+		if podRunningAndReady(p) {
+			return APIServerState{Ready: true, Version: v}, nil
+		}
+		if s.Version == "" {
+			s.Version = v
 		}
 	}
-	return false, nil
+	return s, nil
+}
+
+// apiServerVersion returns the vX.Y.Z of the kube-apiserver container's image
+// tag. The mirror pod carries the static pod's spec, so after talosctl
+// upgrade-k8s it names the new image.
+func apiServerVersion(p *corev1.Pod) string {
+	for _, c := range p.Spec.Containers {
+		if c.Name == apiServerLabelValue {
+			return imageVersion(c.Image)
+		}
+	}
+	return ""
+}
+
+var (
+	imageTagVersion = regexp.MustCompile(`:v(\d+\.\d+\.\d+)`)
+	leadingVersion  = regexp.MustCompile(`^v?(\d+\.\d+\.\d+)`)
+)
+
+// imageVersion returns the leading vX.Y.Z of an image tag, or "". It reads
+// tags the way pkg/machineconfig does, so the two compare.
+func imageVersion(image string) string {
+	m := imageTagVersion.FindStringSubmatch(image)
+	if m == nil {
+		return ""
+	}
+	return "v" + m[1]
+}
+
+// kubeletVersion returns the leading vX.Y.Z of a reported kubelet version, or
+// "". A pre-release or build suffix is dropped, as imageVersion drops it.
+func kubeletVersion(v string) string {
+	m := leadingVersion.FindStringSubmatch(v)
+	if m == nil {
+		return ""
+	}
+	return "v" + m[1]
 }
 
 func podRunningAndReady(pod *corev1.Pod) bool {

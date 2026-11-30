@@ -45,6 +45,58 @@ func TalosVersion(resolved []byte) (string, error) {
 	return "", nil
 }
 
+// KubernetesVersions are the Kubernetes versions a configuration names for
+// each component, read from the tags of the component images. A component
+// whose image the configuration does not name, or whose tag carries no
+// version, is "".
+type KubernetesVersions struct {
+	Kubelet           string
+	APIServer         string
+	ControllerManager string
+	Scheduler         string
+}
+
+// kubernetesImages lists where Talos 1.14 takes each component's image from:
+// the v1alpha1 document or the component's own document. Talos refuses a
+// configuration that sets both.
+var kubernetesImages = []struct {
+	v1alpha1 []string
+	kind     string
+	field    func(*KubernetesVersions) *string
+}{
+	{[]string{"machine", "kubelet", "image"}, "KubeletConfig", func(v *KubernetesVersions) *string { return &v.Kubelet }},
+	{[]string{"cluster", "apiServer", "image"}, "KubeAPIServerConfig", func(v *KubernetesVersions) *string { return &v.APIServer }},
+	{[]string{"cluster", "controllerManager", "image"}, "KubeControllerManagerConfig", func(v *KubernetesVersions) *string { return &v.ControllerManager }},
+	{[]string{"cluster", "scheduler", "image"}, "KubeSchedulerConfig", func(v *KubernetesVersions) *string { return &v.Scheduler }},
+}
+
+// ReadKubernetesVersions returns the Kubernetes versions a resolved
+// configuration names, each the leading vX.Y.Z of its image tag.
+func ReadKubernetesVersions(resolved []byte) (KubernetesVersions, error) {
+	// The documents are read as written. The typed accessors fill in Talos's
+	// default image for a component without one, which would report a
+	// version nobody chose in Git.
+	docs, err := decodeDocs(resolved)
+	if err != nil {
+		return KubernetesVersions{}, errLoad
+	}
+	var out KubernetesVersions
+	for _, doc := range docs {
+		kind := scalarAt(doc, "kind")
+		for _, img := range kubernetesImages {
+			f := img.field(&out)
+			switch {
+			case *f != "":
+			case kind == img.kind:
+				*f = versionOf(scalarAt(doc, "image"))
+			case kind == "" && scalarAt(doc, "version") == "v1alpha1":
+				*f = versionOf(scalarAt(doc, img.v1alpha1...))
+			}
+		}
+	}
+	return out, nil
+}
+
 func versionOf(image string) string {
 	m := versionTag.FindStringSubmatch(image)
 	if m == nil {

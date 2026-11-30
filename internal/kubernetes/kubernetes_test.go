@@ -98,6 +98,21 @@ func TestNode(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "kubelet version",
+			node: node("n1", true, false, func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = "v1.35.1" }),
+			want: NodeState{Exists: true, Ready: true, KubeletVersion: "v1.35.1"},
+		},
+		{
+			name: "kubelet version with a suffix",
+			node: node("n1", true, false, func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = "v1.35.1-rc.0+abc" }),
+			want: NodeState{Exists: true, Ready: true, KubeletVersion: "v1.35.1"},
+		},
+		{
+			name: "kubelet version that does not parse",
+			node: node("n1", true, false, func(n *corev1.Node) { n.Status.NodeInfo.KubeletVersion = "unknown" }),
+			want: NodeState{Exists: true, Ready: true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

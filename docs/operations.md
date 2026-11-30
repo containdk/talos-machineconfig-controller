@@ -226,6 +226,14 @@ A node mid-try is still committed and a node mid-reboot is still recovered; noth
 A node whose Talos version is not the one its configuration was composed for waits in `Preflight` with the message `node runs Talos <version> and the configuration was composed for <version>; waiting for the upgrade`.
 `status.nodes[].talosVersion` shows what the node reported.
 
+The same holds for Kubernetes, against the versions in the tags of the composed component images.
+The kubelet is compared with the version the node's Kubernetes `Node` reports, and on a control plane `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` are compared with the image of the node's own `kube-apiserver` pod.
+A configuration that names a newer version waits in `Preflight` with a message that ends `waiting for the Kubernetes upgrade`, until tuppr's `KubernetesUpgrade` has reached the node.
+One that names an older version pauses the node and the rollout: `Stalled` is `True` with reason `KubernetesDowngrade`, and the message names each component, the version in Git and the version running.
+A configuration that names no image for a component, while the node's active configuration names one, pauses the same way, since applying it would replace the image `talosctl upgrade-k8s` wrote with Talos's default.
+The pause is re-evaluated on every reconcile and lifts by itself once the versions agree.
+A revision that sets the Kubernetes version in Git to the one the nodes run waits for the active rollout like any other revision; [plan.md](plan.md) section 17 lists that gap.
+
 The `try` block of a node's status records the try in flight: when it started, the boot ID it was issued on, and `commitDeadline`, the last moment the controller commits.
 Past that moment the node is `Failed` with the message that the commit window closed; the node reverts on its own, and a resume starts a new try.
 

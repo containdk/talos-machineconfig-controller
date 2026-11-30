@@ -20,6 +20,7 @@ func apiServerPod(name string, opts ...podOpt) *corev1.Pod {
 		labels(apiServerLabelKey, apiServerLabelValue),
 		mirror,
 		podReady(corev1.ConditionTrue),
+		image("kube-apiserver", "registry.k8s.io/kube-apiserver:v1.35.1"),
 	}
 	return pod(name, append(base, opts...)...)
 }
@@ -30,66 +31,89 @@ func podReady(status corev1.ConditionStatus) podOpt {
 	}
 }
 
-func TestAPIServerReady(t *testing.T) {
+func image(container, img string) podOpt {
+	return func(p *corev1.Pod) {
+		p.Spec.Containers = []corev1.Container{{Name: container, Image: img}}
+	}
+}
+
+func TestAPIServer(t *testing.T) {
 	tests := []struct {
 		name string
 		pods []client.Object
-		want bool
+		want APIServerState
 	}{
-		{name: "no pod", want: false},
-		{name: "running and ready", pods: []client.Object{apiServerPod("kube-apiserver-n1")}, want: true},
+		{name: "no pod", want: APIServerState{}},
 		{
-			name: "running but not ready",
+			name: "running and ready",
+			pods: []client.Object{apiServerPod("kube-apiserver-n1")},
+			want: APIServerState{Ready: true, Version: "v1.35.1"},
+		},
+		{
+			name: "running but not ready still reports its version",
 			pods: []client.Object{apiServerPod("kube-apiserver-n1", podReady(corev1.ConditionFalse))},
-			want: false,
+			want: APIServerState{Version: "v1.35.1"},
 		},
 		{
 			name: "pending",
 			pods: []client.Object{apiServerPod("kube-apiserver-n1", phase(corev1.PodPending))},
-			want: false,
+			want: APIServerState{Version: "v1.35.1"},
 		},
 		{
 			name: "pod on another node",
 			pods: []client.Object{apiServerPod("kube-apiserver-n2", onNode("n2"))},
-			want: false,
 		},
 		{
 			name: "wrong label",
 			pods: []client.Object{apiServerPod("kube-apiserver-n1", labels(apiServerLabelKey, "kube-scheduler"))},
-			want: false,
 		},
 		{
 			name: "wrong namespace",
 			pods: []client.Object{apiServerPod("kube-apiserver-n1", func(p *corev1.Pod) { p.Namespace = "ns" })},
-			want: false,
 		},
 		{
-			name: "one of several is ready",
+			name: "the ready one of several gives the version",
 			pods: []client.Object{
-				apiServerPod("kube-apiserver-n1-old", phase(corev1.PodFailed)),
+				apiServerPod("kube-apiserver-n1-old", phase(corev1.PodFailed), image("kube-apiserver", "registry.k8s.io/kube-apiserver:v1.34.2")),
 				apiServerPod("kube-apiserver-n1"),
 			},
-			want: true,
+			want: APIServerState{Ready: true, Version: "v1.35.1"},
+		},
+		{
+			name: "build suffix and digest are dropped",
+			pods: []client.Object{apiServerPod("kube-apiserver-n1",
+				image("kube-apiserver", "mirror.example:5000/kube-apiserver:v1.35.1-rc.0@sha256:0123"))},
+			want: APIServerState{Ready: true, Version: "v1.35.1"},
+		},
+		{
+			name: "a tag without a version",
+			pods: []client.Object{apiServerPod("kube-apiserver-n1", image("kube-apiserver", "registry.k8s.io/kube-apiserver:latest"))},
+			want: APIServerState{Ready: true},
+		},
+		{
+			name: "only the kube-apiserver container counts",
+			pods: []client.Object{apiServerPod("kube-apiserver-n1", image("sidecar", "example/sidecar:v9.9.9"))},
+			want: APIServerState{Ready: true},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			k, _ := newTestCluster(t, nil, tt.pods...)
-			got, err := k.APIServerReady(context.Background(), "n1")
+			got, err := k.APIServer(context.Background(), "n1")
 			require.NoError(t, err)
 			assert.Equal(t, got, tt.want)
 		})
 	}
 }
 
-func TestAPIServerReadyError(t *testing.T) {
+func TestAPIServerError(t *testing.T) {
 	funcs := &interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return apierrors.NewInternalError(assertErr("boom"))
 		},
 	}
 	k, _ := newTestCluster(t, funcs, apiServerPod("kube-apiserver-n1"))
-	got, err := k.APIServerReady(context.Background(), "n1")
+	got, err := k.APIServer(context.Background(), "n1")
 	assert.Error(t, err)
-	assert.False(t, got)
+	assert.Equal(t, got, APIServerState{})
 }
