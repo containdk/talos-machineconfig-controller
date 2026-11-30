@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,9 +11,13 @@ import (
 
 	"github.com/neticdk/go-stdlib/assert"
 	"github.com/neticdk/go-stdlib/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
@@ -49,7 +54,8 @@ func TestController(t *testing.T) {
 		{"DiffOnly reports a change and applies nothing", false, testDiffOnly},
 		{"Reconcile applies a live change", true, testLiveChange},
 		{"a reboot-requiring change waits for approval", false, testAwaitsApproval},
-		{"an approved reboot reboots the worker and never the controller's node", true, testApprovedReboot},
+		{"an approval for another digest is ignored", false, testOtherDigestIgnored},
+		{"an approved reboot drains and reboots the workers and never the controller's node", true, testApprovedReboot},
 	}
 	for _, s := range steps {
 		ok := t.Run(s.name, func(t *testing.T) {
@@ -144,36 +150,174 @@ func testAwaitsApproval(t *testing.T) {
 	}
 }
 
+func testOtherDigestIgnored(t *testing.T) {
+	set := getSet(t)
+	require.NotNil(t, set.Status.Rollout, "rollout status")
+	before := snapshotVersions(t)
+
+	otherDigest := "sha256:" + strings.Repeat("0", 64)
+	approve(t, otherDigest)
+
+	// Nothing reports that an approval did not match, so the step watches for
+	// a while that the rollout does not move.
+	worker := env.workers()[0]
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		s := getSet(t)
+		n := nodeStatus(s, worker.Name)
+		require.NotNil(t, n)
+		require.Equal(t, s.Status.Rollout.Phase, v1alpha1.RolloutAwaitingApproval, "rollout phase")
+		require.Equal(t, n.Phase, v1alpha1.NodeAwaitingApproval, "worker phase")
+		time.Sleep(5 * time.Second)
+	}
+	cond := apimeta.FindStatusCondition(getSet(t).Status.Conditions, v1alpha1.ConditionApprovalRequired)
+	require.NotNil(t, cond, "ApprovalRequired condition")
+	assert.Equal(t, cond.Status, "True")
+	assert.Equal(t, snapshotVersions(t), before, "MachineConfig versions")
+	for _, n := range env.nodes {
+		assert.False(t, nodeUnschedulable(t, n.Name), "%s cordoned", n.Name)
+	}
+}
+
 func testApprovedReboot(t *testing.T) {
 	set := getSet(t)
 	require.NotNil(t, set.Status.Rollout, "rollout status")
 	digest := set.Status.Rollout.Digest
-	worker, cp := env.workers()[0], env.controlPlane()
-	// The kubelet's boot ID shows a reboot; RebootCount is reset when a node completes.
-	workerBoot, cpBoot := bootID(t, worker.Name), bootID(t, cp.Name)
+	workers, cp := env.workers(), env.controlPlane()
+	require.Len(t, workers, 2, "workers")
+	held, plain := workers[0], workers[1]
 
-	patch := client.MergeFrom(set.DeepCopy())
-	set.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest}
-	require.NoError(t, env.kube.Patch(t.Context(), set, patch))
+	// The first worker runs a pod whose budget refuses every eviction, and an
+	// operator cordoned it before the rollout. The controller must wait for
+	// the budget and leave that cordon in place.
+	pod := startBlockedWorkload(t, held.Name)
+	setUnschedulable(t, held.Name, true)
+	t.Cleanup(func() { setUnschedulable(t, held.Name, false) })
+
+	// The kubelet's boot ID shows a reboot; RebootCount is reset when a node completes.
+	boots := map[string]string{}
+	for _, n := range env.nodes {
+		boots[n.Name] = bootID(t, n.Name)
+	}
+
+	approve(t, digest)
+
+	waitForSet(t, 10*time.Minute, "the drain of "+held.Name+" to wait for the budget", func(s *v1alpha1.MachineConfigSet) bool {
+		n := nodeStatus(s, held.Name)
+		return n != nil && n.Phase == v1alpha1.NodeDraining &&
+			strings.Contains(n.Message, workloadNamespace+"/") && strings.Contains(n.Message, "disruption budget")
+	})
+	assert.Equal(t, bootID(t, held.Name), boots[held.Name], "%s rebooted while its drain was blocked", held.Name)
+	assert.Contains(t, nodeStatus(getSet(t), held.Name).Message, pod)
+
+	require.NoError(t, env.kube.Delete(t.Context(), &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Namespace: workloadNamespace, Name: workloadName},
+	}))
 
 	// The controller runs on the only control plane, so that node pauses on
 	// the controller-node gate, which comes before the single control-plane one.
-	set = waitForSet(t, 20*time.Minute, "the worker rebooted and the control plane paused", func(s *v1alpha1.MachineConfigSet) bool {
-		w, c := nodeStatus(s, worker.Name), nodeStatus(s, cp.Name)
-		return w != nil && c != nil &&
-			(w.Phase == v1alpha1.NodeCompleted || w.Phase == v1alpha1.NodeInSync) &&
-			c.Phase == v1alpha1.NodePaused
+	set = waitForSet(t, 30*time.Minute, "both workers rebooted and the control plane paused", func(s *v1alpha1.MachineConfigSet) bool {
+		c := nodeStatus(s, cp.Name)
+		if c == nil || c.Phase != v1alpha1.NodePaused {
+			return false
+		}
+		for _, w := range workers {
+			n := nodeStatus(s, w.Name)
+			if n == nil || (n.Phase != v1alpha1.NodeCompleted && n.Phase != v1alpha1.NodeInSync) {
+				return false
+			}
+		}
+		return true
 	})
-	assert.NotEqual(t, bootID(t, worker.Name), workerBoot, "worker boot ID")
-	assert.Equal(t, bootID(t, cp.Name), cpBoot, "control plane boot ID")
+	for _, w := range workers {
+		assert.NotEqual(t, bootID(t, w.Name), boots[w.Name], "%s boot ID", w.Name)
+		// After the reboot the node runs what was staged; it booted from
+		// STATE, so it has no persisted resource to read.
+		active, err := env.machineConfig(t.Context(), w, "v1alpha1")
+		require.NoError(t, err)
+		assert.Contains(t, string(active), "E2E_MARKER", "%s configuration", w.Name)
+	}
+	assert.Equal(t, bootID(t, cp.Name), boots[cp.Name], "control plane boot ID")
 	assert.Contains(t, nodeStatus(set, cp.Name).Message, "never reboots the node it runs on")
 
-	// After the reboot the node runs what was staged; it booted from STATE, so
-	// it has no persisted resource to read.
-	active, err := env.machineConfig(t.Context(), worker, "v1alpha1")
-	require.NoError(t, err)
-	assert.Contains(t, string(active), "E2E_MARKER")
-	assert.False(t, nodeUnschedulable(t, worker.Name), "worker cordoned after the reboot")
+	assert.True(t, nodeUnschedulable(t, held.Name), "%s lost the cordon an operator set", held.Name)
+	assert.False(t, nodeUnschedulable(t, plain.Name), "%s still cordoned after its reboot", plain.Name)
+}
+
+const (
+	workloadNamespace = "e2e-workload"
+	workloadName      = "blocked"
+)
+
+// startBlockedWorkload runs one pod of a Deployment on node, with a
+// PodDisruptionBudget that refuses its eviction, and returns the pod name.
+// A bare pod would be refused as unmanaged instead.
+func startBlockedWorkload(t *testing.T, node string) string {
+	t.Helper()
+	ctx := t.Context()
+	labels := map[string]string{"app": workloadName}
+	one := int32(1)
+	minAvailable := intstr.FromInt32(1)
+	objects := []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: workloadNamespace}},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: workloadNamespace, Name: workloadName},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &one,
+				Selector: &metav1.LabelSelector{MatchLabels: labels},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: labels},
+					Spec: corev1.PodSpec{
+						NodeSelector: map[string]string{corev1.LabelHostname: node},
+						Containers:   []corev1.Container{{Name: "pause", Image: workloadImage}},
+					},
+				},
+			},
+		},
+		&policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Namespace: workloadNamespace, Name: workloadName},
+			Spec: policyv1.PodDisruptionBudgetSpec{
+				MinAvailable: &minAvailable,
+				Selector:     &metav1.LabelSelector{MatchLabels: labels},
+			},
+		},
+	}
+	for _, o := range objects {
+		require.NoError(t, env.kube.Create(ctx, o), "create %T", o)
+	}
+
+	var name string
+	deadline := time.Now().Add(5 * time.Minute)
+	for name == "" {
+		var pods corev1.PodList
+		require.NoError(t, env.kube.List(ctx, &pods, client.InNamespace(workloadNamespace), client.MatchingLabels(labels)))
+		for _, p := range pods.Items {
+			if p.Spec.NodeName == node && p.Status.Phase == corev1.PodRunning {
+				name = p.Name
+			}
+		}
+		if name == "" {
+			require.True(t, time.Now().Before(deadline), "the blocked workload did not start on %s", node)
+			time.Sleep(5 * time.Second)
+		}
+	}
+	return name
+}
+
+func approve(t *testing.T, digest string) {
+	t.Helper()
+	set := getSet(t)
+	patch := client.MergeFrom(set.DeepCopy())
+	set.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest}
+	require.NoError(t, env.kube.Patch(t.Context(), set, patch))
+}
+
+func setUnschedulable(t *testing.T, name string, unschedulable bool) {
+	t.Helper()
+	n := kubeNode(t, name)
+	patch := client.MergeFrom(n.DeepCopy())
+	n.Spec.Unschedulable = unschedulable
+	require.NoError(t, env.kube.Patch(context.Background(), n, patch))
 }
 
 func getSet(t *testing.T) *v1alpha1.MachineConfigSet {

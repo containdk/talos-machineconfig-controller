@@ -34,6 +34,7 @@ const (
 	imageTag            = "e2e"
 	registryImage       = "registry:2.8.3"
 	artifactImage       = "nginx:1.29-alpine"
+	workloadImage       = "registry.k8s.io/pause:3.10"
 )
 
 // env is the environment every test runs in. TestMain builds it once.
