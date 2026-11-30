@@ -324,12 +324,16 @@ func approve(t *testing.T, digest string) {
 	require.NoError(t, env.kube.Patch(t.Context(), set, patch))
 }
 
+// setUnschedulable cordons or uncordons a node. It runs from t.Cleanup too,
+// where t.Context() is already cancelled, so it uses its own context.
 func setUnschedulable(t *testing.T, name string, unschedulable bool) {
 	t.Helper()
-	n := kubeNode(t, name)
+	ctx := context.Background()
+	var n corev1.Node
+	require.NoError(t, env.kube.Get(ctx, types.NamespacedName{Name: name}, &n))
 	patch := client.MergeFrom(n.DeepCopy())
 	n.Spec.Unschedulable = unschedulable
-	require.NoError(t, env.kube.Patch(context.Background(), n, patch))
+	require.NoError(t, env.kube.Patch(ctx, &n, patch))
 }
 
 func getSet(t *testing.T) *v1alpha1.MachineConfigSet {
