@@ -536,8 +536,8 @@ Status: the end-to-end tests cover the approval gate and an approved drain and r
 
 | Area | Today | Needed |
 | :--- | :--- | :--- |
-| Token grammar and layout | `${bootstrap-secret:<group>.<key>}` follows bob's `bootstrap-secrets.yaml`, and the layout under `reconciliation/clusters/<cluster>/.generated/talos/` follows the reconciliation repository. | Document the token families, `node.yaml` and the directory layout as a general contract, with the `bootstrap-secret` family optional. Accept configurations without tokens, and a cluster Secret format that someone without bob can produce. |
-| Composer | `cmd/compose` is written for the Tekton enablement task and Conductor's per-node patches. | Keep it in the image, documented as one optional way to produce the contract. |
+| Token grammar and layout | Done: `docs/contract.md` describes the layout, `node.yaml`, both token families and the cluster Secret; configurations without tokens resolve, and `bootstrap-secrets.yaml` is optional. | Nothing. |
+| Composer | Done: `docs/contract.md` section 6 documents `compose` as one of three ways to produce the layout. | Nothing. |
 | Terms and links | Done: the documentation describes a management cluster that manages Talos clusters, and `docs/contain.md` describes the Contain deployment. | Nothing. |
 | Instance facts | Done: no page names a Contain site, and `config/samples/` holds generic objects. | Nothing. |
 | Source namespace | Done: `--allowed-source-namespaces`, section 12. | Nothing. |
