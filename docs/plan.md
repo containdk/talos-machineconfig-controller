@@ -388,7 +388,7 @@ Each `TalosCluster` has its own credentials, clients, lease and progress. One di
 
 ## 12. Security
 
-- The controller holds `os:admin` credentials for Tier 0 clusters, so it runs on the Management Cluster and reads only the Management Cluster's Forgejo. Its source namespace is fixed, not configurable.
+- The controller holds `os:admin` credentials for Tier 0 clusters, so it runs on the Management Cluster and reads only the Management Cluster's Forgejo. The namespaces its sources may live in are set with `--allowed-source-namespaces`; the shipped Deployment allows `flux-system` only, and an empty flag allows only each `MachineConfigSet`'s own namespace.
 - The cluster Secret holds a cluster's Talos PKI. That is a new place for Tier 0 keys, beside the handoff bundle. The decision record must cover custody, rotation and audit under the same controls as other Tier 0 secrets.
 - Secrets and resolved configuration exist in memory only. Logs carry digests and field paths, never values.
 - RBAC: read the Flux source, read Secrets in its namespace only, write its own kinds' status, create events and leases.
@@ -555,16 +555,32 @@ Gates before the repository goes public:
 1. The Kubernetes version hold in section 9.5 is built.
 1. The neutrality work below is done.
 
+Status: the end-to-end tests cover the approval gate and an approved drain and reboot on QEMU, but not the stale approval, a drain blocked by a PodDisruptionBudget, a node that does not return, or an existing cordon. The Kubernetes version hold is not built. The neutrality work has started.
+
 | Area | Today | Needed |
 | :--- | :--- | :--- |
 | Token grammar and layout | `${bootstrap-secret:<group>.<key>}` follows bob's `bootstrap-secrets.yaml`, and the layout under `reconciliation/clusters/<cluster>/.generated/talos/` follows the reconciliation repository. | Document the token families, `node.yaml` and the directory layout as a general contract, with the `bootstrap-secret` family optional. Accept configurations without tokens, and a cluster Secret format that someone without bob can produce. |
 | Composer | `cmd/compose` is written for the Tekton enablement task and Conductor's per-node patches. | Keep it in the image, documented as one optional way to produce the contract. |
 | Terms and links | The docs speak of the Management Cluster, Hypervisor Clusters, the ZoneGroup, Tier 0, bob, Conductor and the enablement pipeline, and link into contain-iaas. | Describe a management cluster that manages Talos clusters. Move the Contain deployment to a page of its own, and replace links into contain-iaas with the facts they stand for. |
 | Instance facts | The plan, samples and operations pages name cna1, its Talos version and its single control-plane Management Cluster. | Remove them. State the single control-plane rule for any cluster the controller runs on. `config/samples/` holds generic objects. |
-| Source namespace | Section 12 fixes the source namespace to the Management Cluster's Forgejo. | Make the trusted source namespaces configuration with a safe default, as `internal/source` already allows. |
+| Source namespace | Done: `--allowed-source-namespaces`, section 12. | Nothing. |
 | Integration tests | `make test-e2e` creates disposable clusters with `talosctl cluster create`, Docker or QEMU, and adopts what they run. | Nothing for publishing. Section 14 lists the scenarios still to build. |
 | Agent and contributor rules | `AGENTS.md` defers to the containdk workspace and `contain-iaas/AGENTS.md`. | Self-contained contribution rules: commits, comments, testing and the safety rules. |
-| API group | `talos.netic.dk`. | Decide before outside users depend on `v1alpha1`. It can stay if Netic publishes the project. |
+| API group | `talos.netic.dk`. | Nothing: it stays, because Netic publishes the project. |
 | Decision record and security notes | `docs/decisions.md` and `docs/security.md` refer to Tier 0 controls and contain-iaas records. | Keep the reasoning, and drop the platform-specific controls and instance facts. |
 
 The `component-*` repository that packages the controller for Contain distributions stays internal.
+
+The repository itself needs more than neutral text:
+
+| Area | Today | Needed |
+| :--- | :--- | :--- |
+| History | Kept: the decision trail is worth more than a clean start. A `gitleaks` scan of every commit finds only the placeholder secrets bundle in `pkg/machineconfig/placeholder/`, which `.gitleaksignore` records as intended. Older commits name cna1 and an internal Git host. | Nothing beyond a fresh scan just before the switch. |
+| Pull requests and issues | Their text discusses Contain sites and internal repositories. | Read them before the switch; close or edit what should not be public. |
+| Renovate | Extends `local>containdk/renovate-config`, which is internal. | An inline configuration or a public preset. |
+| Community files | None. | `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS`, issue and pull request templates. |
+| Image | No release has been published. | A public GHCR package, signed provenance on release builds. |
+| Fork pull requests | Not possible while the repository is internal. | Require approval before workflows run for outside contributors; the `e2e-qemu` label runs a fork's code under `sudo` on a GitHub-hosted runner. |
+| Switch | Not started. | Netic's sign-off, then the visibility change. Both are human steps. |
+
+The project is Netic's, and Netic builds Contain on it. The README may say so in a sentence and link to Contain. The documentation stays about the controller: Contain appears as one way it is deployed, never as a requirement or an advertisement.
