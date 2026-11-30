@@ -1,6 +1,139 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "local>containdk/renovate-config"
+    "config:best-practices",
+    ":disableRateLimiting"
+  ],
+  "minimumReleaseAge": "2 days",
+  "platformAutomerge": false,
+  "postUpdateOptions": [
+    "gomodUpdateImportPaths",
+    "gomodMassage",
+    "gomodTidy"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": true,
+    "labels": [
+      "renovate-auto-approve"
+    ]
+  },
+  "vulnerabilityAlerts": {
+    "addLabels": [
+      "security"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Netic's own modules need no waiting period.",
+      "matchPackageNames": [
+        "/^containdk/.*/",
+        "/^neticdk/.*/",
+        "github.com/neticdk/{/,}**"
+      ],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Automerge Go module patch updates.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "pin",
+        "digest",
+        "pinDigest",
+        "patch"
+      ],
+      "groupName": "Go Module updates patch",
+      "groupSlug": "go-module-updates-patch",
+      "automerge": true,
+      "labels": [
+        "renovate-auto-approve"
+      ]
+    },
+    {
+      "description": "Automerge Go module minor updates, except for v0 modules.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "matchCurrentVersion": "!/^0/",
+      "groupName": "Go Module updates minor",
+      "groupSlug": "go-module-updates-minor",
+      "automerge": true,
+      "labels": [
+        "renovate-auto-approve"
+      ]
+    },
+    {
+      "description": "Automerge GitHub Actions patch updates.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "pin",
+        "digest",
+        "pinDigest",
+        "patch"
+      ],
+      "groupName": "GitHub Actions updates patch",
+      "groupSlug": "github-actions-updates-patch",
+      "automerge": true,
+      "labels": [
+        "renovate-auto-approve"
+      ]
+    },
+    {
+      "description": "Automerge GitHub Actions minor updates, except for v0 actions.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "matchCurrentVersion": "!/^0/",
+      "groupName": "GitHub Actions updates minor",
+      "groupSlug": "github-actions-updates-minor",
+      "automerge": true,
+      "labels": [
+        "renovate-auto-approve"
+      ]
+    },
+    {
+      "matchDatasources": [
+        "docker"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Automerge container image digest pins and patch updates.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "pin",
+        "digest",
+        "pinDigest",
+        "patch"
+      ],
+      "groupName": "Docker image updates patch",
+      "groupSlug": "docker-image-updates-patch",
+      "automerge": true,
+      "labels": [
+        "renovate-auto-approve"
+      ]
+    },
+    {
+      "description": "Never automerge a major update.",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "labels": [
+        "major-update"
+      ]
+    }
   ]
 }
