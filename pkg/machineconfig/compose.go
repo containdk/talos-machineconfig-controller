@@ -20,8 +20,8 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// Defaults of `talosctl gen config` v1.14.1 that bob does not override. The
-// cluster type's patches set the installer and the install disk.
+// Defaults of `talosctl gen config` v1.14.1 that Compose keeps; patches are
+// expected to set the installer and the install disk.
 const (
 	defaultInstallDisk = "/dev/sda"
 	defaultDNSDomain   = "cluster.local"

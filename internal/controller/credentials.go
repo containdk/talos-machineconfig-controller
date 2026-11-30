@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -89,12 +90,26 @@ func loadCredentials(ctx context.Context, c client.Reader, tc *v1alpha1.TalosClu
 	if err != nil {
 		return nil, err
 	}
-	bs, _, err := secretKey(ctx, c, tc.Namespace, name, machineconfig.SecretKeyBootstrapSecrets)
+	// Only ${bootstrap-secret:...} tokens need bootstrap-secrets.yaml, and
+	// Resolve reports such a token as unresolved when the key is absent.
+	bs, err := optionalSecretKey(ctx, c, tc.Namespace, name, machineconfig.SecretKeyBootstrapSecrets)
 	if err != nil {
 		return nil, err
 	}
 	out.Secrets = machineconfig.Secrets{TalosSecrets: ts, BootstrapSecrets: bs}
 	return out, nil
+}
+
+// optionalSecretKey reads key like secretKey, but returns no data and no error
+// when the Secret exists without the key or with it empty.
+func optionalSecretKey(ctx context.Context, c client.Reader, namespace, name, key string) ([]byte, error) {
+	data, _, err := secretKey(ctx, c, namespace, name, key)
+	var ce *credentialError
+	// secretKey reports a missing or empty key, and nothing else, as SecretInvalid.
+	if errors.As(err, &ce) && ce.Reason == reasonSecretInvalid {
+		return nil, nil
+	}
+	return data, err
 }
 
 func secretKey(ctx context.Context, c client.Reader, namespace, name, key string) ([]byte, string, error) {

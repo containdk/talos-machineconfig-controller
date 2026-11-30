@@ -149,3 +149,27 @@ func TestResolveSubstitutesBootstrapSecretsAsData(t *testing.T) {
 	assert.Contains(t, out, "PASSWORD=s3cr3t: with - yaml {chars}")
 	assert.NotContains(t, out, "${")
 }
+
+// A configuration kept in Git with its secrets in clear has no tokens. It
+// resolves to the same configuration as its tokenized form and needs no
+// bootstrap secrets.
+func TestResolveAcceptsAConfigurationWithoutTokens(t *testing.T) {
+	bundle := testRealBundle(t)
+	for _, contract := range testContracts {
+		for _, role := range []Role{RoleControlPlane, RoleWorker} {
+			t.Run(contract+"/"+string(role), func(t *testing.T) {
+				plain, err := Compose(composeOpts(role, contract, bundle, nil))
+				require.NoError(t, err)
+				require.False(t, strings.Contains(string(plain), "${"), "the composed configuration has tokens")
+
+				fromPlain, err := Resolve(plain, Secrets{TalosSecrets: bundle})
+				require.NoError(t, err)
+				tokenized, err := Tokenize(plain)
+				require.NoError(t, err)
+				fromTokens, err := Resolve(tokenized, Secrets{TalosSecrets: bundle})
+				require.NoError(t, err)
+				assert.Equal(t, string(fromPlain), string(fromTokens))
+			})
+		}
+	}
+}

@@ -1,9 +1,9 @@
 // Command compose writes the tokenized machine configuration of every node of
-// one cluster from the Talos patches the cluster type rendered. The enablement
-// pipeline runs it after `conductor enable`; it needs no secret.
+// one cluster from per-node Talos patches. It is one way to produce the layout
+// docs/contract.md describes, and it needs no secret.
 //
-//	compose --input-dir <cluster>/.generated/files/<cluster>/talos \
-//	        --output-dir <cluster>/.generated/talos \
+//	compose --input-dir <patches>/<cluster> \
+//	        --output-dir <git>/clusters/<cluster>/talos \
 //	        --cluster-name <name> --endpoint https://<vip>:6443 \
 //	        --talos-version v1.14 --kubernetes-version 1.34.1
 //
@@ -45,8 +45,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	var o options
 	fs := flag.NewFlagSet("compose", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.inputDir, "input-dir", "", "the cluster's .generated/files/<cluster>/talos directory")
-	fs.StringVar(&o.outputDir, "output-dir", "", "the cluster's .generated/talos directory")
+	fs.StringVar(&o.inputDir, "input-dir", "", "the directory with one subdirectory of patches and node.yaml per node")
+	fs.StringVar(&o.outputDir, "output-dir", "", "the directory to write one subdirectory per node to, as docs/contract.md describes")
 	fs.StringVar(&o.clusterName, "cluster-name", "", "the cluster name")
 	fs.StringVar(&o.endpoint, "endpoint", "", "the Kubernetes API endpoint, https://<vip>:6443")
 	fs.StringVar(&o.talosVersion, "talos-version", "", "the Talos version contract, such as v1.14")
@@ -158,8 +158,8 @@ func composeNode(o options, name string) (composed, string, error) {
 	return composed{name: name, machineConfig: tokenized, nodeYAML: nodeYAML}, node.Address, nil
 }
 
-// readPatches returns a node's patch files in file name order, the order bob
-// passes them to talosctl.
+// readPatches returns a node's patch files in file name order, the order
+// `talosctl gen config --config-patch` applies a list of patches in.
 func readPatches(dir string) ([][]byte, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

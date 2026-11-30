@@ -16,7 +16,7 @@ const (
 var (
 	// talosSecretToken is a whole scalar naming a value in talos-secrets.yaml.
 	talosSecretToken = regexp.MustCompile(`^\$\{talos-secret:([a-z0-9]+(?:\.[a-z0-9]+)*)\}$`)
-	// bootstrapSecretToken is the grammar bob defines; it may sit anywhere in a string.
+	// bootstrapSecretToken names a value in bootstrap-secrets.yaml; it may sit anywhere in a string.
 	bootstrapSecretToken = regexp.MustCompile(`\$\{bootstrap-secret:([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\}`)
 )
 
