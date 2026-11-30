@@ -1,12 +1,28 @@
 name: E2E
 
+# A push or pull request runs the tests only when it touches something the
+# controller is built or deployed from. These are not required checks; a
+# required check needs a job-level filter instead, or a skipped workflow
+# leaves it pending and blocks the merge.
 on:
   push:
     branches: [ main ]
+    paths: &code
+      - "**/*.go"
+      - go.mod
+      - go.sum
+      - Dockerfile
+      - Makefile
+      - config/**
+      - pkg/machineconfig/placeholder/**
+      - test/e2e/**
+      - "!test/e2e/**/*.md"
+      - .github/workflows/e2e.yaml
   pull_request:
     branches: [ main ]
     # labeled lets adding e2e-qemu start the QEMU job.
     types: [ opened, synchronize, reopened, labeled ]
+    paths: *code
   workflow_dispatch:
   schedule:
     # Weekly, so the QEMU scenarios run even when no pull request asks for them.

@@ -67,5 +67,6 @@ The rest of the work directory holds the throwaway cluster's secrets bundle, tal
 
 ## 6. CI
 
-`.github/workflows/e2e.yaml` runs the Docker job on every pull request.
-The QEMU job runs weekly, on `workflow_dispatch`, and on a pull request labelled `e2e-qemu`.
+`.github/workflows/e2e.yaml` runs the Docker job on every pull request and push to `main` that changes Go code, the module files, the `Dockerfile`, the `Makefile`, `config/`, the test harness or the workflow.
+A change to documentation alone runs neither job.
+The QEMU job runs weekly, on `workflow_dispatch`, and on a pull request labelled `e2e-qemu` that changes the same paths.
