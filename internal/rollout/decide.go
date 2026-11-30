@@ -64,6 +64,9 @@ const (
 	ReasonDigestMismatch     = "DigestMismatch"
 	ReasonDryRunRejected     = "DryRunRejected"
 	ReasonConfigRejected     = "ConfigRejected"
+	// ReasonKubernetesDowngrade means the configuration names an older
+	// Kubernetes version than the node runs.
+	ReasonKubernetesDowngrade = "KubernetesDowngrade"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the

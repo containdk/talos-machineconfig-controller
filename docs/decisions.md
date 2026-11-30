@@ -392,6 +392,40 @@ The controller's own try is still committed, because its recorded try keeps `Per
 A try someone else issues by hand after a boot is not seen; the controller treats the node as in sync until the try reverts on its timer, and then sees drift.
 Entry 9 is unaffected: a staged apply always creates the resource, so the check before a reboot reads it as before.
 
+## 22. Rollouts hold for nodes on another Kubernetes version
+
+**Context.**
+Entry 20 leaves Kubernetes upgrades with tuppr.
+Its `KubernetesUpgrade` runs `talosctl upgrade-k8s`, which rewrites the kubelet and control-plane images in each node's machine configuration outside Git.
+Once the upgrade completes, the tuppr hold of entry 19 lifts, and a Git copy that still names the old images would reach the node as a live change and downgrade it.
+The Talos version hold of entry 19 does not cover this: the installer image is unchanged.
+
+**Decision.**
+The controller reads the Kubernetes versions a configuration names from the tags of its component images: `machine.kubelet.image` or the `KubeletConfig` document, and on a control plane `cluster.apiServer.image`, `cluster.controllerManager.image` and `cluster.scheduler.image` or the `KubeAPIServerConfig`, `KubeControllerManagerConfig` and `KubeSchedulerConfig` documents.
+It reads the documents as written; Talos's typed accessors fill in a default image, which would report a version nobody chose.
+
+It compares the kubelet version with `status.nodeInfo.kubeletVersion` of the node's Kubernetes Node.
+It compares the three control-plane versions with the image tag of the node's own `kube-apiserver` mirror pod, the pod it already reads to verify the control plane.
+`upgrade-k8s` moves the three components together, and the per-node pod shows a control plane that has not been upgraded yet, where the discovery `/version` endpoint answers for whichever API server the load balancer picks.
+
+A newer version in Git waits in Preflight, since the upgrade is expected from tuppr.
+An older one pauses the node with the reason `KubernetesDowngrade`, since applying it would downgrade the component.
+The pause is re-evaluated on every reconcile, like the other pauses but the rejections, and lifts once the versions agree.
+Versions that cannot be ordered pause the same way.
+
+A configuration without an image, or with an image whose tag names no version, runs Talos's default for the node's Talos release, which the controller cannot know.
+It holds nothing, unless the node's active configuration names a version for that component, as `upgrade-k8s` writes one.
+Applying it would then replace the upgraded image with the default, so the node pauses with `KubernetesDowngrade` as well.
+A version the controller cannot observe holds nothing, as for Talos.
+The Kubernetes API that reports it is the one tuppr's upgrades are listed from, and a failed listing holds the cluster, so a version is unknown without a hold only for a node that has not registered or a control plane without a `kube-apiserver` pod.
+
+**Consequences.**
+A configuration that names a new Kubernetes version reaches a node only after tuppr has upgraded it, and a Git copy that lags an upgrade stalls the rollout instead of downgrading Kubernetes.
+The Kubernetes version has to be one input in Git that the rendering step writes into the component images and the `KubernetesUpgrade` alike, as entry 20 does for Talos.
+A site that leaves the images out of its configuration has no hold before an upgrade, and after one its rollouts pause until Git names the versions `upgrade-k8s` wrote.
+The configurations `cmd/compose` writes always name every image, since the composer requires a Kubernetes version.
+A rollout pinned before a Kubernetes upgrade that pauses after it cannot take the revision that fixes Git, which waits for the pinned rollout; [plan.md][plan] section 17 records that as open.
+
 [contain]: contain.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

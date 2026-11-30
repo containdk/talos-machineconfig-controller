@@ -22,6 +22,25 @@ type DesiredNode struct {
 	// image, or empty when the configuration names none. A node on another
 	// version is held until an upgrade brings it to this one.
 	TalosVersion string
+	// Kubernetes lists the Kubernetes components whose image the
+	// configuration names, with the version of each image tag. A node that
+	// runs another version is held, see kubernetesHold.
+	Kubernetes []ComponentVersion
+}
+
+// Kubernetes components a configuration names an image for.
+const (
+	ComponentKubelet           = "kubelet"
+	ComponentAPIServer         = "kube-apiserver"
+	ComponentControllerManager = "kube-controller-manager"
+	ComponentScheduler         = "kube-scheduler"
+)
+
+// ComponentVersion is the version a configuration names for one Kubernetes component.
+type ComponentVersion struct {
+	Component string
+	// Version is the leading vX.Y.Z of the image tag.
+	Version string
 }
 
 // Desired is the desired state from the source, or from the pinned snapshot
@@ -92,6 +111,16 @@ type Observation struct {
 	// APIServerReady is true when the kube-apiserver pod on a control plane is
 	// running and ready. Node Ready only means the kubelet runs.
 	APIServerReady bool
+	// KubeletVersion is the kubelet version the Kubernetes Node reports, as
+	// vX.Y.Z, empty when unknown.
+	KubeletVersion string
+	// APIServerVersion is the version of the kube-apiserver on a control
+	// plane, from the tag of its static pod's image, as vX.Y.Z, empty when
+	// unknown.
+	APIServerVersion string
+	// ActiveKubernetes lists the Kubernetes components whose image the
+	// node's active configuration names, with the version of each tag.
+	ActiveKubernetes []ComponentVersion
 }
 
 // ClusterObservation is what the controller saw of the cluster as a whole.

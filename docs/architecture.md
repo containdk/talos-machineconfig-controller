@@ -109,7 +109,7 @@ The phases of a node in a rollout:
 | Phase | What happens | Leaves when |
 | :--- | :--- | :--- |
 | `Pending` | Waits for its turn and for the cooldown after the previous node. | It is the next node in order. |
-| `Preflight` | A dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule. | The dry run is accepted and the gates pass. A rejected dry run pauses the node with `DryRunRejected`. |
+| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. A rejected dry run pauses it with `DryRunRejected`. |
 | `AwaitingApproval` | The change needs a reboot and the rollout digest is not approved. | `spec.rollout.approvedReboot.digest` names the digest. |
 | `Applying` | The configuration is active in `try` mode, with a timeout that covers verification. | The active slot matches. |
 | `Verifying` | Talos health, node readiness, the API server on a control plane, etcd health and the CEL checks hold for the stabilisation period. | The period passed. A node that reverted its try fails here. |

@@ -3,6 +3,7 @@ package rollout
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -107,11 +108,16 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 		return true
 	}
 	// Nothing new starts while the cluster is held or the node runs another
-	// Talos version than its configuration was composed for.
+	// Talos or Kubernetes version than its configuration names.
 	if msg := d.held(); msg != "" {
 		return d.waitPreflight(n, msg)
 	}
 	if msg := d.versionHold(n, obs); msg != "" {
+		return d.waitPreflight(n, msg)
+	}
+	if msg, downgrade := d.kubernetesHold(n, obs); downgrade {
+		return d.pause(n, ReasonKubernetesDowngrade, msg)
+	} else if msg != "" {
 		return d.waitPreflight(n, msg)
 	}
 	if done := d.dryRun(n); !done {
@@ -239,17 +245,105 @@ func (d *decider) held() string {
 // versionHold returns why the node must wait for an upgrade before its
 // configuration applies, or "".
 func (d *decider) versionHold(n *v1alpha1.NodeStatus, obs Observation) string {
-	want := ""
-	for _, dn := range d.in.Desired.Nodes {
-		if dn.Name == n.Name {
-			want = dn.TalosVersion
-			break
-		}
-	}
+	want := d.desiredNode(n.Name).TalosVersion
 	if want == "" || obs.TalosVersion == "" || want == obs.TalosVersion {
 		return ""
 	}
 	return fmt.Sprintf("node runs Talos %s and the configuration was composed for %s; waiting for the upgrade", obs.TalosVersion, want)
+}
+
+// kubernetesHold returns why the node must not take its configuration while
+// a Kubernetes component runs another version than the configuration names,
+// or "". downgrade is true when the configuration names an older version.
+//
+// tuppr's KubernetesUpgrade rewrites the images on the nodes outside Git, so
+// a newer version in Git waits for that upgrade, and an older one would
+// downgrade the component as a live change.
+//
+// An unknown version holds nothing, as for Talos. The Kubernetes API that
+// reports it also lists tuppr's upgrades, and a failed listing holds the
+// cluster, so a version is unknown without a hold only for a node that has
+// not registered or a control plane without a kube-apiserver pod.
+//
+// A configuration that names no image runs Talos's default for the node's
+// Talos release, which nothing here can know. That holds nothing, unless the
+// node's active configuration names a version, as upgrade-k8s writes one:
+// dropping it would replace the upgraded image with the default, so it
+// counts as a downgrade. An image without a version tag is treated the same.
+func (d *decider) kubernetesHold(n *v1alpha1.NodeStatus, obs Observation) (msg string, downgrade bool) {
+	var waits, downgrades []string
+	desired := d.desiredNode(n.Name).Kubernetes
+	for _, active := range obs.ActiveKubernetes {
+		named := slices.ContainsFunc(desired, func(cv ComponentVersion) bool { return cv.Component == active.Component })
+		if !named && active.Version != "" {
+			downgrades = append(downgrades, fmt.Sprintf("the configuration names no %s version and the node's active configuration names %s", active.Component, active.Version))
+		}
+	}
+	for _, cv := range desired {
+		// talosctl upgrade-k8s moves the three control-plane components to
+		// one version, and the API server is the one Kubernetes reports.
+		running, what := obs.APIServerVersion, "the API server runs"
+		if cv.Component == ComponentKubelet {
+			running, what = obs.KubeletVersion, "the kubelet runs"
+		}
+		if cv.Version == "" || running == "" || cv.Version == running {
+			continue
+		}
+		cmp, ok := compareVersions(cv.Version, running)
+		switch {
+		case !ok:
+			// Versions that cannot be ordered may be a downgrade.
+			downgrades = append(downgrades, fmt.Sprintf("the configuration names %s %s and %s %s, which cannot be ordered", cv.Component, cv.Version, what, running))
+		case cmp < 0:
+			downgrades = append(downgrades, fmt.Sprintf("the configuration names %s %s and %s %s", cv.Component, cv.Version, what, running))
+		default:
+			waits = append(waits, fmt.Sprintf("%s %s and %s %s", cv.Component, cv.Version, what, running))
+		}
+	}
+	if len(downgrades) > 0 {
+		return strings.Join(downgrades, "; ") + "; applying it could downgrade Kubernetes, name the node's version or a newer one in Git", true
+	}
+	if len(waits) > 0 {
+		return "the configuration names " + strings.Join(waits, "; ") + "; waiting for the Kubernetes upgrade", false
+	}
+	return "", false
+}
+
+// desiredNode returns the node's desired state, or the zero value.
+func (d *decider) desiredNode(name string) DesiredNode {
+	for _, dn := range d.in.Desired.Nodes {
+		if dn.Name == name {
+			return dn
+		}
+	}
+	return DesiredNode{}
+}
+
+// compareVersions orders two vX.Y.Z versions numerically. It reports false
+// when either does not parse.
+func compareVersions(a, b string) (int, bool) {
+	pa, oka := parseVersion(a)
+	pb, okb := parseVersion(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	return slices.Compare(pa, pb), true
+}
+
+func parseVersion(v string) ([]int, bool) {
+	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
+	if len(parts) != 3 {
+		return nil, false
+	}
+	out := make([]int, 0, 3)
+	for _, p := range parts {
+		x, err := strconv.Atoi(p)
+		if err != nil || x < 0 {
+			return nil, false
+		}
+		out = append(out, x)
+	}
+	return out, true
 }
 
 // retry re-issues an idempotent action whose last attempt failed or was never

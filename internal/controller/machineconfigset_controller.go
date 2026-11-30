@@ -97,8 +97,10 @@ type MachineConfigSetReconciler struct {
 	Resolve func(tokenized []byte, s machineconfig.Secrets) ([]byte, error)
 	Digest  func(cfg []byte) (string, error)
 	Version func(cfg []byte) (string, error)
-	Compare func(desired, actual []byte) (diff.Result, error)
-	Decide  func(in rollout.Input) rollout.Decision
+	// KubernetesVersions defaults to machineconfig.ReadKubernetesVersions.
+	KubernetesVersions func(cfg []byte) (machineconfig.KubernetesVersions, error)
+	Compare            func(desired, actual []byte) (diff.Result, error)
+	Decide             func(in rollout.Input) rollout.Decision
 
 	// ControllerNamespace holds the disruption leases.
 	ControllerNamespace string
@@ -139,6 +141,9 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.Version == nil {
 			r.Version = machineconfig.TalosVersion
+		}
+		if r.KubernetesVersions == nil {
+			r.KubernetesVersions = machineconfig.ReadKubernetesVersions
 		}
 		if r.Compare == nil {
 			r.Compare = diff.Compare
@@ -445,6 +450,10 @@ func (r *MachineConfigSetReconciler) resolve(ds *desiredState, secrets machineco
 		if err != nil {
 			return nil, invalidConfig(ds.Revision, n.Node.Name, err)
 		}
+		kv, err := r.KubernetesVersions(resolved)
+		if err != nil {
+			return nil, invalidConfig(ds.Revision, n.Node.Name, err)
+		}
 		ds.Resolved[n.Node.Name] = resolved
 		ds.Desired.Nodes = append(ds.Desired.Nodes, rollout.DesiredNode{
 			Name:         n.Node.Name,
@@ -452,10 +461,27 @@ func (r *MachineConfigSetReconciler) resolve(ds *desiredState, secrets machineco
 			Role:         string(n.Node.Role),
 			Digest:       digest,
 			TalosVersion: version,
+			Kubernetes:   componentVersions(kv),
 		})
 	}
 	ds.Desired.Digest = RolloutDigest(ds.Desired.Nodes)
 	return ds, nil
+}
+
+// componentVersions lists the components whose image the configuration names.
+func componentVersions(kv machineconfig.KubernetesVersions) []rollout.ComponentVersion {
+	var out []rollout.ComponentVersion
+	for _, cv := range []rollout.ComponentVersion{
+		{Component: rollout.ComponentKubelet, Version: kv.Kubelet},
+		{Component: rollout.ComponentAPIServer, Version: kv.APIServer},
+		{Component: rollout.ComponentControllerManager, Version: kv.ControllerManager},
+		{Component: rollout.ComponentScheduler, Version: kv.Scheduler},
+	} {
+		if cv.Version != "" {
+			out = append(out, cv)
+		}
+	}
+	return out
 }
 
 func fetchError(err error) error {

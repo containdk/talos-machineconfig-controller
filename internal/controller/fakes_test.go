@@ -158,6 +158,23 @@ func fakeVersion(resolved []byte) (string, error) {
 	return "", nil
 }
 
+// fakeKubernetesVersions reads kubelet=<version> and apiserver=<version> words.
+func fakeKubernetesVersions(resolved []byte) (machineconfig.KubernetesVersions, error) {
+	if bytes.Contains(resolved, []byte("badkubernetes")) {
+		return machineconfig.KubernetesVersions{}, errors.New("the machine configuration does not load")
+	}
+	var kv machineconfig.KubernetesVersions
+	for _, word := range bytes.Fields(resolved) {
+		if v, ok := bytes.CutPrefix(word, []byte("kubelet=")); ok {
+			kv.Kubelet = string(v)
+		}
+		if v, ok := bytes.CutPrefix(word, []byte("apiserver=")); ok {
+			kv.APIServer = string(v)
+		}
+	}
+	return kv, nil
+}
+
 // syncedNode is a reachable node running cfg in both slots.
 func syncedNode(cfg, bootID string) *fakeTalosNode {
 	n := &fakeTalosNode{bootID: bootID}
@@ -457,8 +474,10 @@ type fakeKube struct {
 	unavailable []string
 	// apiServerDown names control planes whose kube-apiserver pod is not ready.
 	apiServerDown map[string]bool
-	calls         []string
-	newErr        error
+	// apiServerVersion is the version every kube-apiserver pod reports.
+	apiServerVersion string
+	calls            []string
+	newErr           error
 }
 
 func newFakeKube() *fakeKube {
@@ -494,10 +513,10 @@ func (k *fakeKube) UnavailableNodes(context.Context) ([]string, error) {
 	return k.unavailable, nil
 }
 
-func (k *fakeKube) APIServerReady(_ context.Context, name string) (bool, error) {
+func (k *fakeKube) APIServer(_ context.Context, name string) (kubernetes.APIServerState, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return !k.apiServerDown[name], nil
+	return kubernetes.APIServerState{Ready: !k.apiServerDown[name], Version: k.apiServerVersion}, nil
 }
 
 func (k *fakeKube) Cordon(_ context.Context, name string) (bool, error) {

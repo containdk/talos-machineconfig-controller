@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
 )
 
@@ -178,6 +179,48 @@ func TestTalosVersionObserved(t *testing.T) {
 	require.Len(t, in.Desired.Nodes, 2)
 	assert.Empty(t, in.Desired.Nodes[0].TalosVersion, "a configuration without an installer image names no version")
 	assert.Equal(t, in.Desired.Nodes[1].TalosVersion, "v1.14.1")
+}
+
+func TestKubernetesVersionsObserved(t *testing.T) {
+	f := newFixture(t)
+	f.kube.nodes["w1"] = kubernetes.NodeState{Exists: true, Ready: true, KubeletVersion: "v1.34.2"}
+	f.kube.apiServerVersion = "v1.34.2"
+	f.nodes[0].Tokenized = []byte("cfg-cp1 kubelet=v1.35.0 apiserver=v1.35.0")
+	f.nodes[1].Tokenized = []byte("cfg-w1 kubelet=v1.35.0")
+	f.fetcher.set("rev1", f.nodes)
+	f.talos.nodes[workerAddr].active = []byte("old kubelet=v1.34.2")
+
+	f.mustReconcile()
+	in := f.decide.last()
+	assert.Equal(t, in.Nodes["w1"].KubeletVersion, "v1.34.2")
+	assert.Equal(t, in.Nodes["w1"].ActiveKubernetes, []rollout.ComponentVersion{
+		{Component: rollout.ComponentKubelet, Version: "v1.34.2"},
+	})
+	assert.Nil(t, in.Nodes["cp1"].ActiveKubernetes, "the active configuration names no image")
+	assert.Empty(t, in.Nodes["w1"].APIServerVersion, "only control planes are asked for an API server")
+	assert.Equal(t, in.Nodes["cp1"].APIServerVersion, "v1.34.2")
+
+	require.Len(t, in.Desired.Nodes, 2)
+	assert.Equal(t, in.Desired.Nodes[0].Kubernetes, []rollout.ComponentVersion{
+		{Component: rollout.ComponentKubelet, Version: "v1.35.0"},
+		{Component: rollout.ComponentAPIServer, Version: "v1.35.0"},
+	})
+	assert.Equal(t, in.Desired.Nodes[1].Kubernetes, []rollout.ComponentVersion{
+		{Component: rollout.ComponentKubelet, Version: "v1.35.0"},
+	})
+}
+
+func TestKubernetesVersionsOfInvalidConfiguration(t *testing.T) {
+	f := newFixture(t)
+	f.nodes[1].Tokenized = []byte("cfg-w1 badkubernetes")
+	f.fetcher.set("rev1", f.nodes)
+
+	f.mustReconcile()
+	assert.Equal(t, f.decide.calls(), 0, "nothing is decided for a configuration that does not load")
+	c := condition(f.get(setName), v1alpha1.ConditionStalled)
+	require.NotNil(t, c)
+	assert.Equal(t, c.Reason, ReasonInvalidConfiguration)
+	assert.Contains(t, c.Message, "node w1")
 }
 
 func TestTalosVersionOfInvalidConfiguration(t *testing.T) {

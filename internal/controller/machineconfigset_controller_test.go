@@ -113,6 +113,7 @@ func newFixture(t *testing.T) *fixture {
 		Resolve:             fakeResolve,
 		Digest:              fakeDigest,
 		Version:             fakeVersion,
+		KubernetesVersions:  fakeKubernetesVersions,
 		Compare:             fakeCompare,
 		Decide:              f.decide.Decide,
 		ControllerNamespace: f.ns,

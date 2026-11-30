@@ -16,7 +16,7 @@ import (
 const (
 	MethodNode             = "Node"
 	MethodUnavailableNodes = "UnavailableNodes"
-	MethodAPIServerReady   = "APIServerReady"
+	MethodAPIServer        = "APIServer"
 	MethodCordon           = "Cordon"
 	MethodUncordon         = "Uncordon"
 	MethodDrainStep        = "DrainStep"
@@ -34,7 +34,7 @@ type Call struct {
 type Cluster struct {
 	mu        sync.Mutex
 	nodes     map[string]kubernetes.NodeState
-	apiServer map[string]bool
+	apiServer map[string]kubernetes.APIServerState
 	pods      map[string][]string
 	blocked   map[string][]string
 	migrating map[string][]string
@@ -49,7 +49,7 @@ var _ kubernetes.Cluster = (*Cluster)(nil)
 func NewCluster() *Cluster {
 	return &Cluster{
 		nodes:     map[string]kubernetes.NodeState{},
-		apiServer: map[string]bool{},
+		apiServer: map[string]kubernetes.APIServerState{},
 		pods:      map[string][]string{},
 		blocked:   map[string][]string{},
 		migrating: map[string][]string{},
@@ -73,12 +73,24 @@ func (c *Cluster) DeleteNode(name string) {
 	delete(c.nodes, name)
 }
 
-// SetAPIServerReady sets what APIServerReady reports for the node. A node it
-// was never called for reports false.
+// SetAPIServerReady sets whether APIServer reports the node's API server
+// ready. A node it was never called for reports false.
 func (c *Cluster) SetAPIServerReady(node string, ready bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.apiServer[node] = ready
+	s := c.apiServer[node]
+	s.Ready = ready
+	c.apiServer[node] = s
+}
+
+// SetAPIServerVersion sets the version APIServer reports for the node. A node
+// it was never called for reports "".
+func (c *Cluster) SetAPIServerVersion(node, version string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.apiServer[node]
+	s.Version = version
+	c.apiServer[node] = s
 }
 
 // SetPods replaces the node's queue of pods to evict. Each DrainStep removes one.
@@ -200,11 +212,11 @@ func (c *Cluster) UnavailableNodes(context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (c *Cluster) APIServerReady(_ context.Context, name string) (bool, error) {
+func (c *Cluster) APIServer(_ context.Context, name string) (kubernetes.APIServerState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.begin(MethodAPIServerReady, name); err != nil {
-		return false, err
+	if err := c.begin(MethodAPIServer, name); err != nil {
+		return kubernetes.APIServerState{}, err
 	}
 	return c.apiServer[name], nil
 }

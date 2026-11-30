@@ -354,7 +354,7 @@ On a management cluster with several control planes, the controller prefers to r
 
 tuppr and this controller act on the same nodes and know nothing of each other, so the controller holds while tuppr is at work. A `TalosUpgrade` or `KubernetesUpgrade` in the target cluster in any phase other than completed or failed, and not suspended, holds every new step: nothing is dry-run, tried, drained or rebooted until it finishes, while a node already mid-try or mid-reboot finishes. A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in preflight for the upgrade. Both holds show in the node and rollout messages.
 
-Not built yet: a Kubernetes version hold. tuppr's `KubernetesUpgrade` rewrites the kubelet and control-plane images on the nodes outside Git, so once it completes, a Git copy that lags would downgrade them as a live change. A node whose kubelet version differs from the tag of its composed kubelet image waits in preflight when the composed version is newer, and pauses with a downgrade reason when it is older. A change to the control-plane images is held the same way against the version the API server runs. Decision 20 records why.
+A Kubernetes version hold sits beside it. tuppr's `KubernetesUpgrade` rewrites the kubelet and control-plane images on the nodes outside Git, so once it completes, a Git copy that lags would downgrade them as a live change. A node whose kubelet version, as its Kubernetes Node reports it, differs from the tag of its composed kubelet image waits in preflight when the composed version is newer, and pauses with the reason `KubernetesDowngrade` when it is older. The composed kube-apiserver, kube-controller-manager and kube-scheduler images of a control plane are held the same way against the version its own kube-apiserver pod runs. The images are read from the v1alpha1 document or the component documents, as written. A configuration that names no image runs Talos's default and holds nothing, unless the node's active configuration names a version, as `upgrade-k8s` writes one: dropping it pauses the node the same way. A version the controller cannot observe holds nothing. Decisions 20 and 22 record why.
 
 tuppr holds for nothing outside itself, so it can start an upgrade during this controller's drain or reboot. Section 17 lists the ways to close that.
 
@@ -513,6 +513,10 @@ Raised by the review of tuppr and kangal-patch, decision 20:
 1. How tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
 1. A preflight check against the Talos and Kubernetes support matrix, as kangal-patch has, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller.
+
+Raised while building the Kubernetes version hold, decision 22:
+
+1. A rollout pinned before a `KubernetesUpgrade` that pauses with `KubernetesDowngrade` after it cannot finish, and the revision that names the new version waits for it, section 6. The same holds for a rollout paused by a rejected dry run. The controller needs a way to let a newer revision replace a paused rollout, or to pin the Kubernetes version outside the snapshot.
 
 ## 18. Working instructions
 
