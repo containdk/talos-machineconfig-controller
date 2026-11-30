@@ -1,0 +1,42 @@
+name: Bug report
+description: The controller did something wrong, or failed to do something it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security problems privately, as SECURITY.md describes, not here.
+        Never paste a machine configuration, a talosconfig, a kubeconfig or the content of a Secret.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: MachineConfigSet status
+      description: The output of `kubectl get machineconfigset <name> -o yaml`, status section. It holds digests, phases and field paths, no secrets.
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Controller log
+      description: The relevant lines of the controller's log.
+      render: text
+  - type: input
+    id: controller
+    attributes:
+      label: Controller version
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: talos
+    attributes:
+      label: Talos and Kubernetes versions
+      placeholder: Talos v1.14.5, Kubernetes v1.37.1
+    validations:
+      required: true
