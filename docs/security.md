@@ -3,16 +3,17 @@
 The controller holds `os:admin` credentials for every Talos cluster it manages, and the Talos PKI of each.
 This document describes where it runs, which credentials it holds, what each is used for, and what it never exposes.
 
-## 1. Tier 0 placement
+## 1. Placement
 
-The Management Cluster and the Hypervisor Clusters are Tier 0.
-The controller administers them, so it is Tier 0 itself and runs only on the Management Cluster.
+The controller can rewrite and reboot every node of every cluster it manages.
+Whoever controls it, its credentials or its source controls those clusters, so the management cluster it runs on has to be guarded at least as tightly as the most privileged cluster it manages.
 
-- It reads its desired state only from the Management Cluster's Forgejo, through a Flux `GitRepository` on that cluster.
+- It reads its desired state only through a Flux `GitRepository` on the management cluster.
 - A `MachineConfigSet` may reference a source only in a namespace the controller is configured to trust.
   The Deployment sets `--allowed-source-namespaces=flux-system`.
   Any other namespace is refused.
-- Every change it applies has merged to `main` through a reviewed pull request.
+- Every change it applies should reach `main` only through a reviewed pull request.
+  The controller cannot check that, so protect the branch.
 
 ## 2. Credentials
 
@@ -20,15 +21,16 @@ All Secrets live in the controller's namespace, `talos-system`, beside the `Talo
 
 | Secret | Key | Holds | Written by |
 | :--- | :--- | :--- | :--- |
-| `talosconfig-<cluster>` | `talosconfig` | mTLS client certificate and key for the cluster's Talos API | bob |
-| `kubeconfig-<cluster>` | `kubeconfig` | Kubernetes credentials for a Hypervisor Cluster. Absent for the Management Cluster, where the controller uses its service account. | bob |
-| `talos-secrets-<cluster>` | `talos-secrets.yaml`, `bootstrap-secrets.yaml` | The cluster's Talos secrets bundle and bootstrap secrets, used to resolve tokens | Open, see section 6 |
+| `talosconfig-<cluster>` | `talosconfig` | mTLS client certificate and key for the cluster's Talos API | Whoever installs the cluster |
+| `kubeconfig-<cluster>` | `kubeconfig` | Kubernetes credentials for a remote cluster. Absent for the management cluster, where the controller uses its service account. | Whoever installs the cluster |
+| `talos-secrets-<cluster>` | `talos-secrets.yaml`, `bootstrap-secrets.yaml` | The cluster's Talos secrets bundle and bootstrap secrets, used to resolve tokens | Whoever holds the secrets bundle the cluster was generated from |
 
 TLS verification against the Talos API is mandatory.
 There is no insecure mode.
 
-The cluster Secret puts a cluster's Talos PKI in a new place, beside the handoff bundle.
-Its custody, rotation and audit belong in a decision record in contain-iaas, under the same controls as other Tier 0 secrets.
+The cluster Secret puts a cluster's Talos PKI in a new place, beside wherever the secrets bundle was kept after installation.
+Give it the same custody, rotation and audit as the cluster's other administrative secrets.
+The management cluster's own Secret holds the PKI of the cluster it sits on, so anyone who can read Secrets in the controller's namespace there holds `os:admin` on that cluster.
 
 ## 3. Talos roles per operation
 
@@ -47,7 +49,7 @@ The controller connects with one `talosconfig` per cluster and holds `os:admin` 
 
 ## 4. Kubernetes permissions
 
-On the Management Cluster the controller needs to:
+On the management cluster the controller needs to:
 
 - read its own kinds and write their status;
 - read Flux `GitRepository` objects;
@@ -55,14 +57,14 @@ On the Management Cluster the controller needs to:
 - create, read and delete the snapshot ConfigMaps in its namespace;
 - create and update Leases for leader election and the per-cluster disruption lease;
 - create events;
-- for the Management Cluster's own nodes: read and patch Nodes, list Pods and create evictions, read PersistentVolumeClaims and list VolumeAttachments;
-- read tuppr's `TalosUpgrade` and `KubernetesUpgrade` objects, to hold a rollout while an upgrade runs. On a Hypervisor Cluster the kubeconfig in its `TalosCluster` needs the same read access.
+- for the management cluster's own nodes: read and patch Nodes, list Pods and create evictions, read PersistentVolumeClaims and list VolumeAttachments;
+- read tuppr's `TalosUpgrade` and `KubernetesUpgrade` objects, to hold a rollout while an upgrade runs. On a remote cluster the kubeconfig in its `TalosCluster` needs the same read access.
 
 The ClusterRole in `config/rbac/role.yaml` is generated from the RBAC markers in the code.
 Limiting Secret access to the controller's own namespace is the intent.
 Whether the markers express that, or grant Secrets cluster-wide, is open until the RBAC markers are reviewed.
 
-On a Hypervisor Cluster, the kubeconfig needs to read Nodes and the objects named in CEL health checks, patch Nodes for cordon, list Pods, and create evictions.
+On a remote cluster, the kubeconfig needs to read Nodes and the objects named in CEL health checks, patch Nodes for cordon, list Pods, and create evictions.
 
 ## 5. Artifact handling
 
@@ -83,7 +85,6 @@ A token left unresolved is an error.
 - The pinned snapshot ConfigMaps hold tokenized configuration, the same content as Git, and no secret.
 - The configuration digest is computed in memory and only the digest leaves the controller.
 
-Open: who writes the `talos-secrets-<cluster>` Secret and when, bob at pivot time or OpenBao through External Secrets, and how the Management Cluster's own PKI gets into the cluster it protects.
-Both are listed in [plan.md][plan] section 17.
+[contain.md][contain] describes how the Contain deployment uses the controller.
 
-[plan]: plan.md
+[contain]: contain.md

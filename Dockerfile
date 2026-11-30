@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 # One image carries both halves of the contract in pkg/machineconfig: the
-# controller, and /compose for the Tekton composer task.
+# controller, and /compose, the optional composer that writes the configuration.
 COPY --from=builder /out/controller /controller
 COPY --from=builder /out/compose /compose
 

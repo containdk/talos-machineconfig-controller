@@ -1,8 +1,9 @@
 # Operations
 
-This document covers the day-to-day handling of the controller on the Management Cluster: reading progress, starting a set, approving a reboot, resuming and suspending, and recovering from a failure.
+This document covers the day-to-day handling of the controller on the management cluster: reading progress, starting a set, approving a reboot, resuming and suspending, and recovering from a failure.
 All objects live in the namespace `talos-system`.
 `mcs` is the short name of `MachineConfigSet`.
+The examples use the set `workload` from [config/samples/][samples].
 
 ## 1. Inspect progress
 
@@ -17,7 +18,7 @@ The columns show the cluster, `Ready`, the rollout phase, the node in progress a
 Read the conditions and recent events of one set:
 
 ```shell
-kubectl -n talos-system describe mcs cna1-hypervisor0
+kubectl -n talos-system describe mcs workload
 ```
 
 The conditions are `Ready`, `Reconciling`, `Stalled`, `SourceReady`, `Healthy`, `RebootRequired` and `ApprovalRequired`.
@@ -25,8 +26,8 @@ The conditions are `Ready`, `Reconciling`, `Stalled`, `SourceReady`, `Healthy`, 
 Read the active rollout and the per-node state:
 
 ```shell
-kubectl -n talos-system get mcs cna1-hypervisor0 -o jsonpath='{.status.rollout}{"\n"}'
-kubectl -n talos-system get mcs cna1-hypervisor0 \
+kubectl -n talos-system get mcs workload -o jsonpath='{.status.rollout}{"\n"}'
+kubectl -n talos-system get mcs workload \
   -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.message}{"\n"}{end}'
 ```
 
@@ -53,14 +54,14 @@ kubectl -n talos-system get taloscluster
 
 A new set applies nothing.
 `spec.mode` defaults to `DiffOnly`, and the samples set it so.
-In that mode the controller compares every node with Git and reports the result, so the first run on a site shows whether the tree in Git reproduces the nodes bob installed.
+In that mode the controller compares every node with Git and reports the result, so the first run on a cluster shows whether the tree in Git reproduces the nodes as they were installed.
 
 Read what each node would change:
 
 ```shell
-kubectl -n talos-system get mcs cna1-hypervisor0 \
+kubectl -n talos-system get mcs workload \
   -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.changeCount}{"\t"}{.persistedInSync}{"\n"}{end}'
-kubectl -n talos-system get mcs cna1-hypervisor0 -o jsonpath='{.status.nodes[?(@.name=="dc4-3-a1-hyp-srv0")].changes}{"\n"}'
+kubectl -n talos-system get mcs workload -o jsonpath='{.status.nodes[?(@.name=="worker-1")].changes}{"\n"}'
 ```
 
 A node that matches in both slots is `InSync`.
@@ -107,11 +108,11 @@ The dry run has already accepted the configuration on that node by then.
 1. Read the digest:
 
     ```shell
-    kubectl -n talos-system get mcs cna1-hypervisor0 -o jsonpath='{.status.rollout.digest}{"\n"}'
+    kubectl -n talos-system get mcs workload -o jsonpath='{.status.rollout.digest}{"\n"}'
     ```
 
 1. Review the configuration change in the pull request that produced it, and the reboot paths in status.
-1. Set the digest in the `MachineConfigSet` manifest in the reconciliation repository:
+1. Set the digest in the `MachineConfigSet` manifest in the repository Flux applies it from:
 
     ```yaml
     spec:
@@ -129,8 +130,6 @@ It names one digest.
 A new revision changes the digest, and the old approval no longer applies.
 Remove `approvedReboot` in a later change once the rollout has completed.
 
-Where the `MachineConfigSet` manifests live in the reconciliation repository is open until the controller is packaged as a component.
-
 With `rebootPolicy: Never`, a change that needs a reboot pauses the rollout and no approval is accepted.
 
 ## 5. Approve with the break-glass annotation
@@ -138,7 +137,7 @@ With `rebootPolicy: Never`, a change that needs a reboot pauses the rollout and 
 When a reboot cannot wait for a merge, annotate the live object with the digest:
 
 ```shell
-kubectl -n talos-system annotate mcs cna1-hypervisor0 \
+kubectl -n talos-system annotate mcs workload \
   talos.netic.dk/approve-reboot=sha256:<digest>
 ```
 
@@ -146,7 +145,7 @@ The controller accepts it and reports that the break-glass path was used.
 Follow up with the same digest committed to Git as in section 4, and remove the annotation afterwards:
 
 ```shell
-kubectl -n talos-system annotate mcs cna1-hypervisor0 talos.netic.dk/approve-reboot-
+kubectl -n talos-system annotate mcs workload talos.netic.dk/approve-reboot-
 ```
 
 ## 6. Resume a paused rollout
@@ -156,7 +155,7 @@ Find the cause in the node message and the events, and fix it.
 Then set the resume annotation to a new value:
 
 ```shell
-kubectl -n talos-system annotate --overwrite mcs cna1-hypervisor0 \
+kubectl -n talos-system annotate --overwrite mcs workload \
   talos.netic.dk/resume="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
@@ -166,7 +165,7 @@ Any new value works.
 ## 7. Suspend and unsuspend
 
 `spec.suspend: true` stops all reconciliation of the set, including drift detection.
-Commit the change to the manifest in the reconciliation repository.
+Commit the change to the manifest in the repository Flux applies it from.
 A `kubectl patch` on the live object lasts only until Flux reconciles the manifest again.
 
 A suspended set keeps its status and its pinned rollout.
@@ -190,17 +189,17 @@ The controller never retries a failed apply in another mode, and never reboots o
 1. For a failed try, commit, stage or verification, read `lastAction` and `persistedInSync` on the node, compare the digests in status, and read the controller log for the field paths it reports.
    A node that reverted its try runs its old configuration again; the rollout starts over from the dry run on resume.
 1. For a blocked drain, the message names the pods that block it.
-   Fix the PodDisruptionBudget, the pod or, on a hypervisor, the VM migration.
+   Fix the PodDisruptionBudget, the pod or, for a KubeVirt virtual machine, its live migration.
    The controller never force-deletes a pod.
 1. Once the cause is fixed, resume as in section 6.
 
 A node the controller cordoned stays cordoned while the rollout is paused.
 The controller uncordons only nodes it cordoned itself, and records that in `cordonedByController`.
 
-## 9. The single control-plane Management Cluster
+## 9. A single control plane on the controller's own cluster
 
-The cna1 Management Cluster has one control-plane node.
-The controller and the Kubernetes API it depends on run on that cluster, so the controller never reboots that node.
+When the cluster the controller runs on has one control-plane node, the controller never reboots that node.
+The controller and the Kubernetes API it depends on would go down together.
 A rollout that needs a reboot of it always pauses before the reboot, and the node message says why.
 
 The operator reboots that node by hand and the controller then verifies it like any other node.
@@ -211,12 +210,12 @@ Changes to that node that need no reboot are applied as usual.
 
 ## 10. Health check permissions
 
-Health checks against the Management Cluster run with the controller's own service account.
+Health checks against the management cluster run with the controller's own service account.
 `config/rbac/health_check_role.yaml` grants it `get` and `list` on DaemonSets, Deployments and StatefulSets, which covers the samples.
 A check on any other kind fails with Forbidden until a ClusterRole or Role granting `get` and `list` on that kind is bound to the `talos-machineconfig-controller` service account in `talos-system`.
 A failing check holds every rollout in preflight, so add the binding in the same change as the check.
 
-Checks against a Hypervisor Cluster run with the kubeconfig in its `TalosCluster`, so that credential's permissions apply instead.
+Checks against a remote cluster run with the kubeconfig in its `TalosCluster`, so that credential's permissions apply instead.
 
 ## 11. Holds
 
@@ -229,3 +228,5 @@ A node whose Talos version is not the one its configuration was composed for wai
 
 The `try` block of a node's status records the try in flight: when it started, the boot ID it was issued on, and `commitDeadline`, the last moment the controller commits.
 Past that moment the node is `Failed` with the message that the commit window closed; the node reverts on its own, and a resume starts a new try.
+
+[samples]: ../config/samples/

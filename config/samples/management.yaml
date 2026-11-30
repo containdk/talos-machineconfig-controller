@@ -1,26 +1,26 @@
-# The Management Cluster the controller runs on. No kubeconfig: the controller
-# uses its in-cluster client for this cluster.
+# The cluster the controller runs on. No kubeconfig: the controller uses its
+# in-cluster client for this cluster.
 apiVersion: talos.netic.dk/v1alpha1
 kind: TalosCluster
 metadata:
-  name: cna1-management
+  name: management
   namespace: talos-system
 spec:
   talosconfigSecretRef:
-    name: talosconfig-cna1-management
+    name: talosconfig-management
   secretsSecretRef:
-    name: talos-secrets-cna1-management
+    name: talos-secrets-management
   disruptionBudget:
     maxUnavailable: 1
 ---
 apiVersion: talos.netic.dk/v1alpha1
 kind: MachineConfigSet
 metadata:
-  name: cna1-management
+  name: management
   namespace: talos-system
 spec:
   clusterRef:
-    name: cna1-management
+    name: management
   # DiffOnly is the default: the controller reports each node's changes in
   # status.nodes[].changes and applies nothing. Switch to Reconcile once the
   # changes are the ones expected.
@@ -29,7 +29,7 @@ spec:
     kind: GitRepository
     name: talos-machineconfig
     namespace: flux-system
-  path: reconciliation/clusters/cna1-management/.generated/talos
+  path: clusters/management/talos
   interval: 10m
   rollout:
     rebootPolicy: Manual
@@ -39,6 +39,6 @@ spec:
       checks:
         - apiVersion: apps/v1
           kind: DaemonSet
-          namespace: netic-cilium-system
+          namespace: kube-system
           name: cilium
           expr: "object.status.numberReady == object.status.desiredNumberScheduled"

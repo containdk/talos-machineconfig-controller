@@ -1,26 +1,28 @@
+# A remote Talos cluster. The controller reaches its Talos API with the
+# talosconfig and its Kubernetes API with the kubeconfig.
 apiVersion: talos.netic.dk/v1alpha1
 kind: TalosCluster
 metadata:
-  name: cna1-hypervisor0
+  name: workload
   namespace: talos-system
 spec:
   talosconfigSecretRef:
-    name: talosconfig-cna1-hypervisor0
+    name: talosconfig-workload
   kubeconfigSecretRef:
-    name: kubeconfig-cna1-hypervisor0
+    name: kubeconfig-workload
   secretsSecretRef:
-    name: talos-secrets-cna1-hypervisor0
+    name: talos-secrets-workload
   disruptionBudget:
     maxUnavailable: 1
 ---
 apiVersion: talos.netic.dk/v1alpha1
 kind: MachineConfigSet
 metadata:
-  name: cna1-hypervisor0
+  name: workload
   namespace: talos-system
 spec:
   clusterRef:
-    name: cna1-hypervisor0
+    name: workload
   # DiffOnly is the default: the controller reports each node's changes in
   # status.nodes[].changes and applies nothing. Switch to Reconcile once the
   # changes are the ones expected.
@@ -29,12 +31,13 @@ spec:
     kind: GitRepository
     name: talos-machineconfig
     namespace: flux-system
-  path: reconciliation/clusters/cna1-hypervisor0/.generated/talos
+  path: clusters/workload/talos
   interval: 10m
   rollout:
     rebootPolicy: Manual
     drain:
-      # Draining a hypervisor live-migrates its VMs, so the timeout is sized for migration.
+      # Size the timeout for what a drain moves: live-migrating virtual
+      # machines takes longer than restarting pods.
       timeout: 30m
     healthChecks:
       timeout: 10m
@@ -42,6 +45,6 @@ spec:
       checks:
         - apiVersion: apps/v1
           kind: DaemonSet
-          namespace: netic-cilium-system
+          namespace: kube-system
           name: cilium
           expr: "object.status.numberReady == object.status.desiredNumberScheduled"

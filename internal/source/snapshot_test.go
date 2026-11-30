@@ -47,19 +47,19 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	scheme := testScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	store := NewSnapshotStore(c, scheme)
-	owner := testSet("cna1")
+	owner := testSet("workload")
 
 	name, err := store.Save(ctx, owner, testDigest, testSnapshot())
 	require.NoError(t, err)
-	assert.Equal(t, name, "cna1-snapshot-0123456789ab")
+	assert.Equal(t, name, "workload-snapshot-0123456789ab")
 
 	var cm corev1.ConfigMap
 	require.NoError(t, c.Get(ctx, types.NamespacedName{Namespace: "talos-system", Name: name}, &cm))
-	assert.Equal(t, cm.Labels[LabelMachineConfigSet], "cna1")
+	assert.Equal(t, cm.Labels[LabelMachineConfigSet], "workload")
 	require.NotNil(t, cm.Immutable)
 	assert.True(t, *cm.Immutable)
 	require.Len(t, cm.OwnerReferences, 1)
-	assert.Equal(t, cm.OwnerReferences[0].Name, "cna1")
+	assert.Equal(t, cm.OwnerReferences[0].Name, "workload")
 	assert.Equal(t, cm.OwnerReferences[0].Kind, "MachineConfigSet")
 	require.NotNil(t, cm.OwnerReferences[0].Controller)
 	assert.True(t, *cm.OwnerReferences[0].Controller)
@@ -117,7 +117,7 @@ func TestSnapshotSave(t *testing.T) {
 			ctx := context.Background()
 			scheme := testScheme(t)
 			store := NewSnapshotStore(fake.NewClientBuilder().WithScheme(scheme).Build(), scheme)
-			owner := testSet("cna1")
+			owner := testSet("workload")
 			first, err := store.Save(ctx, owner, testDigest, testSnapshot())
 			require.NoError(t, err)
 
@@ -155,7 +155,7 @@ func TestSnapshotNames(t *testing.T) {
 		wantName  string
 		wantLabel string
 	}{
-		{name: "short", set: "cna1", wantName: "cna1-snapshot-0123456789ab", wantLabel: "cna1"},
+		{name: "short", set: "workload", wantName: "workload-snapshot-0123456789ab", wantLabel: "workload"},
 		{
 			name:      "longest set name",
 			set:       long,

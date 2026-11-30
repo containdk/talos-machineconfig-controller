@@ -1,35 +1,36 @@
 # Talos machine configuration controller, implementation plan
 
-Revision 3. Supersedes the first proposal after review against contain-iaas and the day-2 pipeline.
+Revision 3. Supersedes the first proposal after review against the Contain platform and its day-2 pipeline.
+
+Netic wrote this plan to build the controller for Contain. The design of the controller itself is general, and this plan describes it in general terms. Where the plan covers work in Contain's own tools, it says so, and [contain.md][contain] describes how Contain integrates and deploys the controller.
 
 ## 1. Objective
 
-Build a Kubernetes controller that applies Talos Linux machine configuration to running nodes from the reconciliation repository, over the Talos API.
-It closes the "machine configuration reconciler" outstanding item in the accepted decision record `hypervisor-capi-alternative.md`.
+Build a Kubernetes controller that applies Talos Linux machine configuration to running nodes from a Git repository, over the Talos API. In Contain it closes the outstanding "machine configuration reconciler" item of the platform's design for its hypervisor clusters.
 
-The controller runs on the Management Cluster and manages:
+The controller runs on one cluster, the management cluster, and manages:
 
-- the Management Cluster's own Talos nodes;
-- every Hypervisor Cluster of the ZoneGroup, up to six.
+- the management cluster's own Talos nodes;
+- any number of other Talos clusters. Contain runs up to six per site.
 
 The division of labour:
 
-- Conductor renders the cluster type's per-node Talos patches into the reconciliation repository, at bootstrap through `bob` and on day 2 through the Tekton enablement pipeline.
-- A composer step, one Go package used by both, turns the patches into a complete machine configuration per node and writes it into the repository with every secret field replaced by a token. It needs no secret to run.
+- Something renders per-node Talos patches into the configuration repository. In Contain that is the cluster type's Helm chart, rendered at bootstrap and by a CI pipeline on day 2.
+- A composer step, one Go package used wherever configuration is written, turns the patches into a complete machine configuration per node and writes it into the repository with every secret field replaced by a token. It needs no secret to run.
 - Flux source-controller fetches the repository once the change has merged to `main`.
 - The controller resolves the tokens from a Secret, validates, compares against the node, and applies without a reboot.
 
-Target Talos version is 1.14. cna1 pins v1.14.1. Implementation is Go with controller-runtime.
+Target Talos version is 1.14. Implementation is Go with controller-runtime.
 
 ### 1.1. Design principles
 
 1. Git is the desired state. The controller never composes configuration; it applies what the composer rendered and a pull request reviewed.
 1. No secret is stored in Git and none is needed to render. Secret fields travel as tokens and are resolved in memory by the controller alone.
-1. The controller is generic. It has no knowledge of topology, cluster types, patches or bob's template context.
+1. The controller is generic. It has no knowledge of topology, cluster types, patches or the context of the tool that renders them.
 1. One composer. Bootstrap and day 2 produce the configuration through the same code, so the first commit matches what was installed and a re-run changes nothing.
 1. The controller never reboots a node without an approval scoped to the exact change. Given that approval, it drains, reboots and verifies, so the operator decides and the controller executes safely.
-1. Drift correction is reconciliation towards Git; a reboot is a deliberate operator decision. This follows `docs/architecture/principles.md` section 1 and the way tuppr runs upgrades.
-1. One authentication path: the mTLS `talosconfig` bob already writes for each cluster.
+1. Drift correction is reconciliation towards Git; a reboot is a deliberate operator decision, never automatic remediation. tuppr runs upgrades the same way.
+1. One authentication path: the mTLS `talosconfig` each cluster is installed with.
 1. Health gates progression between nodes, including non-disruptive changes.
 1. Reconciliation is idempotent and survives controller restarts.
 1. etcd quorum and the per-cluster disruption budget are never knowingly violated.
@@ -39,9 +40,7 @@ Target Talos version is 1.14. cna1 pins v1.14.1. Implementation is Go with contr
 
 Read before design, in this order:
 
-- contain-iaas: `docs/deployment/reconciliation-repository.md` sections 4 and 5, `docs/architecture/bootstrap/hypervisor-cluster.md` sections 4.4 and 5, `docs/architecture/decision-records/hypervisor-capi-alternative.md`, `docs/architecture/principles.md`, `docs/architecture/decision-records/tiering-administrative-access.md`.
-- contain-iaas `src/bob/internal/usecases/clusterconfig/`, in particular `machineconfig.go` and `rendered.go`.
-- contain-iaas `experiments/talos/talos-config/`, the earlier proof of concept, as prior art only.
+- For the Contain integration: Contain's documentation of its reconciliation repository, hypervisor cluster bootstrap, administrative tiering and platform principles; the machine configuration code in its bootstrap tool; and an earlier proof of concept, as prior art only.
 - Talos 1.14 docs on editing machine configuration and the `machinery` Go packages for parsing, validation, the `MachineConfig` resource and `ApplyConfiguration`.
 - Flux source-controller: the `GitRepository` artifact contract, `sparseCheckout`, digest verification.
 - tuppr, for the shape of CEL health checks, failure handling and its placement policy. tuppr is AGPL; read, do not copy.
@@ -54,104 +53,93 @@ Verify, and record in the decision record:
 - which fields Talos ignores on an installed node, starting with `machine.install`;
 - how the `${bootstrap-secret:...}` tokens interact with multi-document configuration.
 
-Deliverables: a decision record in contain-iaas and `docs/research.md` in the controller's area.
+Deliverables: a decision record and `docs/research.md` in the controller's repository. The findings went into [decisions.md][decisions] and [reboot-classification.md][reboot-classification].
 
 ## 3. The pipeline and the contract
 
 ### 3.0. How a configuration change reaches Git
 
-The target pipeline in `cluster-reconciliation.md` section 3 is the frame. Branch `install` runs `conductor install` for distributions added to `.distributions`. Any other branch runs `conductor bootstrap` when `repository.yaml` changed, then `conductor enable` for every cluster, and pushes a generated commit. With topology resolution in the pipeline, the bootstrap condition widens to any of the resolution inputs: `repository.yaml`, the topology, `bob.yaml` and the allocations. The `tekton/enablement` status is the merge gate into `main`, and Flux reads only `main`.
+A change to a cluster's configuration starts as a change to its per-node Talos patches, made by hand or rendered by a tool. No Talos tooling is involved in rendering them.
 
-Conductor renders the cluster type's chart. The Talos patches are chart output, written under `.generated/files/<cluster>/talos/<node>/`. No Talos tooling is involved in that step.
+Composition turns the patches into complete configurations. Composing usually needs the cluster's secrets, which is why it tends to run on a workstation at installation and nowhere else. The composer here needs none, so a CI pipeline can run it on every change:
 
-Composition is the step that does not exist on day 2. `bob build cluster-config` is the only composer today, it runs on a workstation, and it needs the cluster secrets. So the enablement pipeline gains one task after `conductor enable`:
-
-1. For each cluster whose `.generated/files/<cluster>/talos/` changed, generate the base configuration with the Talos machinery from a fixed, committed placeholder secrets bundle.
-1. Apply the rendered patches in order, as bob does.
+1. For each cluster whose patches changed, generate the base configuration with the Talos machinery from a fixed, committed placeholder secrets bundle.
+1. Apply the rendered patches in order.
 1. Validate in strict mode.
 1. Replace every secret-bearing field with its token, by field path, not by value search.
-1. Write `machineconfig.yaml` and `node.yaml` under `.generated/talos/<node>/`, in the same generated commit.
+1. Write `machineconfig.yaml` and `node.yaml` per node, in the same commit as the patches.
 
-The placeholder bundle makes the output deterministic and lets the pipeline run with no Tier 0 secret at all. The merge gate then proves that the configuration composes and validates, and the pull request diff shows the exact per-node change.
+The placeholder bundle makes the output deterministic and lets the pipeline run without any cluster secret. A merge gate on the pipeline then proves that the configuration composes and validates, and the pull request diff shows the exact per-node change.
 
-At bootstrap, bob composes with the real secrets for the ISOs as today, and runs the same composer with the placeholder bundle to write the Git copy. Both calls go through the shared package; bob keeps no composition logic of its own. Any step bob adds outside the patches, such as the inline manifests patch in `machineconfig.go`, moves into the shared composer or into a cluster type patch, or day 2 would silently remove it.
+At installation, the tool that installs the cluster composes with the real secrets as before, and runs the same composer with the placeholder bundle to write the Git copy. Both calls go through the shared package, and the installation tool keeps no composition logic of its own. Any step it adds outside the patches moves into the shared composer or into a patch, or the next composition would silently remove it.
 
-**Dependency.** The pipeline can only run `conductor bootstrap` once the values bob injects before Conductor reads `repository.yaml`, listed in `reconciliation-repository.md` section 4.1, and bob's topology template resolution are available to it. None of those inputs is a secret: Talos version, Secure Boot flag, installer reference, public root certificates, registry mirrors, disks. `cluster-reconciliation.md` section 7 already names this gap. This plan depends on it being closed, by running that resolution from the committed `bob.yaml`, topology and CA certificates inside the pipeline, and does not close it itself.
+[contain.md][contain] section 2 describes how Contain runs this pipeline.
 
 ### 3.1. The shared package
 
-One Go package, `pkg/machineconfig` in the controller repository, used by bob, the pipeline task and the controller. bob imports it by release tag, as it already imports Conductor and rollout-metadata. It owns:
+One Go package, `pkg/machineconfig` in the controller repository, used by the `compose` command, by any tool that writes configuration, and by the controller. Tools outside the repository import it by release tag. It owns:
 
-- the composer: base generation, patch application, strict validation, with a version contract that must match the `version` value of the cluster type;
+- the composer: base generation, patch application, strict validation, with a version contract that must match the Talos version the patches were written for;
 - the list of secret-bearing field paths and the tokenization by path;
 - the token grammar and the resolution of both token families;
 - the on-disk layout below.
 
-### 3.2. Layout in the reconciliation repository
+### 3.2. Layout in the configuration repository
 
 ```text
-reconciliation/clusters/<cluster>/.generated/talos/<node>/
+<path>/<node>/
 ├── machineconfig.yaml   # complete, validated, secrets tokenized
 └── node.yaml            # name, role, zone, Talos API address
 ```
 
-The directory sits beside `.generated/files/`, outside the three-digit stages, so Conductor and the generated Kustomizations ignore it as they ignore the patches today.
+`<path>` is the directory a `MachineConfigSet` names, one per cluster. Contain uses `reconciliation/clusters/<cluster>/.generated/talos`.
 
 The node set of a cluster is the set of directories. There is no node list anywhere else.
 
 `node.yaml`:
 
 ```yaml
-name: dc4-3-a1-mgmt-srv0
+name: cp-1
 role: controlplane        # controlplane | worker
-zone: dc4-3-a1
-address: 10.20.0.11       # where apid answers
+zone: zone-a
+address: 192.0.2.11       # where apid answers
 ```
 
-`node.yaml` is rendered by the cluster type itself, as chart output, from the `nodes` values it already has. The composer copies it. That keeps the controller free of any topology knowledge.
+`node.yaml` is written with the patches, by whatever renders them, from the node list it already has. The composer copies it. That keeps the controller free of any topology knowledge.
 
 ### 3.3. Tokens
 
 Two families, both left unresolved in Git:
 
-- `${bootstrap-secret:<group>.<key>}`, which bob already defines, for values from `bootstrap-secrets.yaml`. These sit in string fields, so patches carry them through composition unchanged.
+- `${bootstrap-secret:<group>.<key>}`, for values from a second file in the cluster Secret, `bootstrap-secrets.yaml`. These sit in string fields, so patches carry them through composition unchanged.
 - `${talos-secret:<path>}`, for the fields the Talos secrets bundle populates, such as `cluster.ca.key`, `machine.token` and `cluster.id`. The composer writes these by field path after validation, so a certificate field never has to hold a token while the typed configuration is in memory.
 
 Resolution is the inverse: load the file as a document tree, set the secret paths from the Secret, substitute the string tokens, then parse and validate with the machinery. An unresolved token after resolution is an error. The composer and the resolver share the path list, so the two cannot drift apart.
 
 ### 3.4. The cluster Secret
 
-One Secret per cluster on the Management Cluster, in the controller's namespace, with two keys: `talos-secrets.yaml` and `bootstrap-secrets.yaml`.
-Only the controller reads it. The pipeline never does.
-Who writes it and when is an open question, see section 17.
+One Secret per cluster on the management cluster, in the controller's namespace, with two keys: `talos-secrets.yaml` and `bootstrap-secrets.yaml`.
+Only the controller reads it. The composer never does.
+Who writes it and when is up to the installation.
 
 ### 3.5. Order of operations
 
-Bootstrap, on the workstation:
-
-1. `bob build reconciliation-repo` renders the patches through Conductor.
-1. `bob build cluster-config` composes with the real secrets for the ISOs, and with the placeholder bundle for the Git copy under `.generated/talos/`.
-1. `bob gitops sync` pushes.
-
-Day 2, in the pipeline:
-
-1. A branch changes one of the site inputs: `repository.yaml`, the topology, `bob.yaml`, the allocations, a `cluster.yaml`, or a distribution pin. The topology, `bob.yaml` and the allocations feed the template resolution of `repository.yaml`, so a change to any of them changes the rendered patches even when `repository.yaml` itself is untouched.
-1. The resolution step and `conductor bootstrap` rebuild every `cluster.yaml`, then `conductor enable` renders the patches.
-1. The composer task writes the configurations.
-1. The generated commit is pushed, the gate passes, a human merges to `main`.
+1. A change to the patches, or to the inputs they are rendered from, lands on a branch.
+1. The patches are rendered and the composer writes the configurations.
+1. The result is committed, the merge gate passes, and a human merges to `main`.
 1. The controller sees the new artifact and rolls it out, section 8.
 
-A `conductor install` on branch `install` changes no configuration by itself. A repeated enablement with unchanged inputs produces an identical tree, and the controller does nothing.
+A repeated composition with unchanged inputs produces an identical tree, and the controller does nothing.
 
 ## 4. Architecture
 
-One deployment on the Management Cluster.
+One deployment on the management cluster.
 
 ### 4.1. Source resolver
 
 - Watches the controller's own Flux `GitRepository`, see section 6.
 - Waits for a ready artifact, downloads it, verifies the digest.
-- Extracts only `reconciliation/clusters/*/.generated/talos/`, rejecting path traversal, symlinks and oversized archives.
+- Extracts only the requested path, rejecting path traversal, symlinks and oversized archives.
 - Records revision and digest.
 
 An interface allows an `OCIRepository` source later. Nothing else is abstracted ahead of need.
@@ -180,7 +168,7 @@ Access to the target Kubernetes cluster:
 - CEL health checks over arbitrary objects;
 - cordon, drain through the Eviction API, and uncordon.
 
-The Management Cluster uses the in-cluster client. A Hypervisor Cluster uses the `kubeconfig-<cluster>` Secret bob writes. Talos connectivity never depends on the target Kubernetes API.
+The management cluster uses the in-cluster client. Any other cluster uses a `kubeconfig-<cluster>` Secret. Talos connectivity never depends on the target Kubernetes API.
 
 ### 4.5. Rollout coordinator
 
@@ -194,7 +182,7 @@ Ties the above together per `MachineConfigSet`, persists progress in status, and
 
 API group `talos.netic.dk/v1alpha1`. Two namespaced kinds.
 
-The kind `TalosConfig` from the first proposal is dropped: it is the Cluster API bootstrap provider's own kind, and that provider still runs on the Hypervisor Cluster for tenant VMs.
+The kind `TalosConfig` from the first proposal is dropped: it is the Cluster API Talos bootstrap provider's own kind, and that provider can run on the same clusters, as it does on Contain's hypervisor clusters for tenant clusters.
 
 ### 5.1. TalosCluster
 
@@ -202,15 +190,15 @@ The kind `TalosConfig` from the first proposal is dropped: it is the Cluster API
 apiVersion: talos.netic.dk/v1alpha1
 kind: TalosCluster
 metadata:
-  name: cna1-hypervisor0
+  name: workload
   namespace: talos-system
 spec:
   talosconfigSecretRef:
-    name: talosconfig-cna1-hypervisor0
-  kubeconfigSecretRef:          # omitted for the Management Cluster
-    name: kubeconfig-cna1-hypervisor0
+    name: talosconfig-workload
+  kubeconfigSecretRef:          # omitted for the management cluster
+    name: kubeconfig-workload
   secretsSecretRef:
-    name: talos-secrets-cna1-hypervisor0
+    name: talos-secrets-workload
   disruptionBudget:
     maxUnavailable: 1
 ```
@@ -223,15 +211,15 @@ All Secret references are in the resource's namespace. TLS verification is manda
 apiVersion: talos.netic.dk/v1alpha1
 kind: MachineConfigSet
 metadata:
-  name: cna1-hypervisor0
+  name: workload
   namespace: talos-system
 spec:
   clusterRef:
-    name: cna1-hypervisor0
+    name: workload
   sourceRef:
     kind: GitRepository
     name: talos-machineconfig
-  path: reconciliation/clusters/cna1-hypervisor0/.generated/talos
+  path: clusters/workload/talos
   interval: 10m                  # drift detection
   rollout:
     maxUnavailable: 1
@@ -239,7 +227,7 @@ spec:
     approvedReboot:                # set by a commit once RebootRequired names the digest
       digest: sha256:...
     drain:
-      timeout: 30m                 # sized for VM live migration on a hypervisor
+      timeout: 30m                 # sized for VM live migration
     healthChecks:
       timeout: 10m
       stabilizationPeriod: 30s
@@ -265,14 +253,14 @@ Status holds digests and names, never configuration or secret values. Per-node s
 
 ## 6. Source handling
 
-The controller has its own `GitRepository`, proposed as `talos-machineconfig`, on the same Tier 0 Forgejo repository and branch as `rollout`.
-The existing `rollout` object cannot serve: its sparse checkout covers one cluster's `.generated` tree, and the controller needs every cluster's `talos/` directory.
+The controller has its own `GitRepository`, proposed as `talos-machineconfig`, on the configuration repository and branch.
+A `GitRepository` that already serves Flux Kustomizations usually checks out other paths, and the controller needs every managed cluster's directory and nothing else. In Contain, the existing `rollout` object covers one cluster's generated tree.
 
 ```yaml
 spec:
   sparseCheckout:
-    - reconciliation/clusters/cna1-management/.generated/talos
-    - reconciliation/clusters/cna1-hypervisor0/.generated/talos
+    - clusters/management/talos
+    - clusters/workload/talos
 ```
 
 Rules carried over from the first proposal:
@@ -291,7 +279,7 @@ Per node:
 1. Resolve and validate the desired configuration. Validation is the same code `talosctl validate --strict --mode metal` runs.
 1. Read both slots through the same parser and compare each with the desired configuration after normalisation.
 1. If both are equal, record success and continue.
-1. Otherwise, in `DiffOnly` mode, which a new set starts in, record the differing paths and their classes in status and stop. Nothing is applied until an operator sets `Reconcile`. Running a site in `DiffOnly` until every node reports no changes proves that the tree in Git reproduces what the nodes run.
+1. Otherwise, in `DiffOnly` mode, which a new set starts in, record the differing paths and their classes in status and stop. Nothing is applied until an operator sets `Reconcile`. Running a cluster in `DiffOnly` until every node reports no changes proves that the tree in Git reproduces what the nodes run.
 1. In `Reconcile` mode, ask the node for a dry run first. It runs the validation only the node can do, against its own state, and changes nothing. A rejection pauses the node.
 1. A change Talos can take live is applied in `try` mode with a timeout that covers verification. The node activates it without persisting it, and reverts it by itself when the timer runs out. Once the active slot matches and the node has held healthy for the stabilisation period, the same bytes are committed with a `no-reboot` apply, which persists them and cancels the timer, and the persistent slot is read back. A node that loses its network through a bad change reverts on its own, with nothing needed from the controller. Because Talos applies a `no-reboot` apply unconditionally, a commit that arrived after such a revert would persist the reverted configuration unchecked. The commit therefore carries a deadline inside the try timeout, the controller re-reads the boot ID and the active slot immediately before the call and sends nothing on a mismatch, and a try whose window closed fails rather than commits. Omni guards the same race the same way.
 1. A change that needs a reboot takes the path in section 9.
@@ -308,7 +296,7 @@ If Talos reports that a change needs a reboot, the controller does not apply it 
 
 A topology change can add or remove a node directory, which the other inputs cannot. The controller applies configuration; it does not provision or decommission.
 
-- A new directory whose address answers no Talos API is reported as `AwaitingNode` and skipped. It does not count against the budget and does not fail the set. It is picked up once bob has installed the node and apid answers.
+- A new directory whose address answers no Talos API is reported as `AwaitingNode` and skipped. It does not count against the budget and does not fail the set. It is picked up once the node is installed and apid answers.
 - A directory that disappears leaves the node untouched. The controller drops it from status and emits an event. Removing a node from a cluster is an operator procedure outside this controller.
 - A change that moves a node's address is applied over the address recorded in status from the previous reconciliation, and verified over the new one. Status keeps the last address that answered for exactly this case.
 
@@ -326,11 +314,11 @@ Failure handling as in the first proposal: persist, pause, do not advance, emit 
 
 ## 9. Drain and reboot
 
-The controller executes reboots; it never decides them. `rebootPolicy` is `Never` or `Manual`, default `Manual`. There is no `Automatic`: an unattended reboot of Tier 0 compute is the autonomous remediation the principles rule out, and the accepted decision record wants disruptive operations to be explicit GitOps commits.
+The controller executes reboots; it never decides them. `rebootPolicy` is `Never` or `Manual`, default `Manual`. There is no `Automatic`: the clusters the controller manages are often the ones the rest of a platform runs on, an unattended reboot there is autonomous remediation on the most privileged infrastructure, and a disruptive operation should be an explicit GitOps commit. Contain's platform principles rule it out for that reason.
 
 ### 9.1. Approval
 
-When a rollout needs a reboot, the controller reports `ApprovalRequired` with the rollout digest. The operator approves by setting `spec.rollout.approvedReboot.digest` to that value. Since the `MachineConfigSet` manifest is itself reconciled by Flux, the approval is a commit to the reconciliation repository, reviewed and merged like any other, which gives the audit trail the decision record asks for. An annotation on the live object is accepted as a break-glass path and reported as such.
+When a rollout needs a reboot, the controller reports `ApprovalRequired` with the rollout digest. The operator approves by setting `spec.rollout.approvedReboot.digest` to that value. Since the `MachineConfigSet` manifest is itself reconciled by Flux, the approval is a commit to the repository Flux applies it from, reviewed and merged like any other, which gives every reboot an audit trail. An annotation on the live object is accepted as a break-glass path and reported as such.
 
 An approval names one digest. A new revision changes the digest and invalidates the approval. An approval for a cluster covers every node of that rollout, applied one node at a time under the budget.
 
@@ -341,7 +329,7 @@ An approval names one digest. A new revision changes the digest and invalidates 
 1. Evict through the Eviction API, respecting PodDisruptionBudgets and termination grace periods. Skip DaemonSet and mirror pods. Never force-delete.
 1. Wait for the evictions to complete, within `drain.timeout`. On timeout or a blocked eviction, pause with the blocking pod named.
 
-On a hypervisor, draining means moving tenant VMs. An eviction of a KubeVirt virtual machine instance with a live-migration eviction strategy triggers a migration, so the drain timeout is sized for migration, not pod restarts, and the preflight checks that the remaining hypervisors have capacity for the VMs on the node. Volume detachment after migration is waited for before the reboot. This is where tuppr's `waitForVolumeDetach` and `placement` ideas apply, and the Phase 0 research covers how the Hypervisor Cluster's VMs and PodDisruptionBudgets behave under eviction.
+On a node that runs KubeVirt, draining means moving its VMs. An eviction of a KubeVirt virtual machine instance with a live-migration eviction strategy triggers a migration, so the drain timeout is sized for migration, not pod restarts, and the preflight checks that the remaining nodes have capacity for the VMs on the node. Volume detachment after migration is waited for before the reboot. This is where tuppr's `waitForVolumeDetach` and `placement` ideas apply, and the Phase 0 research covers how KubeVirt VMs and their PodDisruptionBudgets behave under eviction.
 
 ### 9.3. Reboot
 
@@ -356,11 +344,11 @@ On a hypervisor, draining means moving tenant VMs. An eviction of a KubeVirt vir
 
 A node that does not return within the timeout is re-observed, then the rollout pauses with `Failed` on that node. Nothing else is touched until an operator resumes.
 
-### 9.4. Control planes and the Management Cluster
+### 9.4. Control planes and the cluster the controller runs on
 
-Control planes are rebooted last, one at a time, only while etcd has quorum with that member down. Learners do not vote and are left out of that arithmetic; a member with an etcd alarm raised counts as unhealthy; and a control plane is verified only when its own `kube-apiserver` pod serves, since node Ready only means the kubelet runs. A Management Cluster with one control-plane node, which is cna1 today, always pauses before rebooting that node and reports why: the controller and the API it needs would go down together, and no self-preservation scheme can demonstrate a safe handoff there. The operator reboots that one node by hand, and the controller verifies it afterwards like any other.
+Control planes are rebooted last, one at a time, only while etcd has quorum with that member down. Learners do not vote and are left out of that arithmetic; a member with an etcd alarm raised counts as unhealthy; and a control plane is verified only when its own `kube-apiserver` pod serves, since node Ready only means the kubelet runs. When the cluster the controller runs on has one control-plane node, the controller always pauses before rebooting that node and reports why: the controller and the API it needs would go down together, and no self-preservation scheme can demonstrate a safe handoff there. The operator reboots that one node by hand, and the controller verifies it afterwards like any other.
 
-For a Management Cluster with several control planes, the controller prefers to run on a node other than the one it is about to reboot, in the way tuppr's placement policy does, and pauses if it cannot.
+On a management cluster with several control planes, the controller prefers to run on a node other than the one it is about to reboot, in the way tuppr's placement policy does, and pauses if it cannot.
 
 ### 9.5. Holds
 
@@ -388,8 +376,8 @@ Each `TalosCluster` has its own credentials, clients, lease and progress. One di
 
 ## 12. Security
 
-- The controller holds `os:admin` credentials for Tier 0 clusters, so it runs on the Management Cluster and reads only the Management Cluster's Forgejo. The namespaces its sources may live in are set with `--allowed-source-namespaces`; the shipped Deployment allows `flux-system` only, and an empty flag allows only each `MachineConfigSet`'s own namespace.
-- The cluster Secret holds a cluster's Talos PKI. That is a new place for Tier 0 keys, beside the handoff bundle. The decision record must cover custody, rotation and audit under the same controls as other Tier 0 secrets.
+- The controller holds `os:admin` credentials for every cluster it manages, so it runs on the management cluster and reads only a Git source on that cluster. The namespaces its sources may live in are set with `--allowed-source-namespaces`; the shipped Deployment allows `flux-system` only, and an empty flag allows only each `MachineConfigSet`'s own namespace.
+- The cluster Secret holds a cluster's Talos PKI. That is a new place for those keys, beside wherever the secrets bundle was kept after installation. The decision record must cover custody, rotation and audit under the same controls as the cluster's other administrative secrets.
 - Secrets and resolved configuration exist in memory only. Logs carry digests and field paths, never values.
 - RBAC: read the Flux source, read Secrets in its namespace only, write its own kinds' status, create events and leases.
 - Documented Talos roles per operation: `os:reader` for health, `os:admin` for apply, reboot, and reading the `MachineConfig` resource, which Talos marks sensitive.
@@ -402,21 +390,17 @@ Section 2. Acceptance: the decision record is accepted, the comparison rules are
 
 ### Phase 1. The composer and the contract
 
-- Extract the token grammar and substitution from `rendered.go` into the shared package, and move composition out of `machineconfig.go` into it, including the inline manifests step or its replacement by a cluster type patch.
+- Extract the token grammar, substitution and composition from Contain's bootstrap tool into the shared package.
 - Add the `talos-secret` token family, the secret field path list, tokenization and resolution.
 - Add the placeholder secrets bundle and the deterministic Git copy.
-- Have the cluster type render `node.yaml` as chart output.
-- Write the tree during `bob build cluster-config`, and make repeated builds safe for it.
-- Add a container image and a Tekton task for the composer to the contain-tekton catalog, and the task to `conductor-ci-enablement`.
-- Update `reconciliation-repository.md` sections 4 and 5, correct the ConfigMap claim in section 4.3, and extend `cluster-reconciliation.md` sections 3 and 4 with the task.
+- Add the `compose` command and ship it in the controller image.
+- Contain's integration: render `node.yaml` with the patches, write the tree at bootstrap, and run the composer in the CI pipeline. [contain.md][contain] section 2 describes the result.
 
-Acceptance: a cna1 bootstrap build and a pipeline enablement of the same inputs produce byte-identical trees, no secret value appears in Git, and the gate fails on a patch that does not compose or validate.
-
-Out of this phase, but a prerequisite for day 2: the bob-injected values and topology resolution reach `conductor bootstrap` in the pipeline, section 3.0.
+Acceptance: a composition at installation and one in the pipeline, from the same inputs, produce byte-identical trees, no secret value appears in Git, and the gate fails on a patch that does not compose or validate.
 
 ### Phase 2. Controller scaffolding
 
-Kubebuilder project under the chosen location, both kinds, generated CRDs, manager, health and metrics endpoints, envtest, CI per area.
+Kubebuilder project, both kinds, generated CRDs, manager, health and metrics endpoints, envtest, CI.
 
 ### Phase 3. Source and resolution
 
@@ -438,15 +422,15 @@ Acceptance: a failed health check pauses, a restart does not repeat an apply, a 
 
 ### Phase 6. Drain and approved reboot
 
-Section 9: approval by digest, cordon and drain with VM migration on hypervisors, staged apply, reboot, recovery, uncordon, the control-plane and single-control-plane rules.
+Section 9: approval by digest, cordon and drain with VM migration, staged apply, reboot, recovery, uncordon, the control-plane and single-control-plane rules.
 
-Acceptance: a reboot-requiring change waits for an approval, an approval for an older digest is ignored, PodDisruptionBudgets are respected, a blocked drain pauses with the pod named, a node that does not return pauses the rollout, a pre-existing cordon survives, and the cna1 Management Cluster control plane is never rebooted by the controller.
+Acceptance: a reboot-requiring change waits for an approval, an approval for an older digest is ignored, PodDisruptionBudgets are respected, a blocked drain pauses with the pod named, a node that does not return pauses the rollout, a pre-existing cordon survives, and the only control plane of the cluster the controller runs on is never rebooted by the controller.
 
 ### Phase 7. Packaging and operations
 
-A `component-*` repository built with solas, added to the Management Cluster distribution and pinned in `repository.yaml`. Metrics, events, structured logs, `docs/operations/node-lifecycle.md` filled in, pause, resume, approval and recovery procedures, example manifests for cna1.
+A release image and manifest, and packaging for Contain. Metrics, events, structured logs, pause, resume, approval and recovery procedures in [operations.md][operations], example manifests in `config/samples/`.
 
-Acceptance: the controller reaches cna1 through a distribution bump, operators inspect progress and approve reboots with Git and kubectl, and no reboot happens through an undocumented path.
+Acceptance: the controller reaches a real installation through its normal deployment path, operators inspect progress and approve reboots with Git and kubectl, and no reboot happens through an undocumented path.
 
 ## 14. Testing
 
@@ -466,12 +450,12 @@ Disposable Talos clusters, created with `talosctl cluster create`, for integrati
 1. PodDisruptionBudget blocks the drain; a VM live migration exceeds the drain timeout.
 1. Node does not return after the reboot.
 1. Controller restart during a drain and during a reboot.
-1. Control-plane reboot with and without etcd quorum margin; the single-control-plane Management Cluster pauses.
+1. Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses.
 1. Invalid or token-incomplete configuration.
 1. Talos API unavailable; Kubernetes API unavailable.
 1. Controller restart mid-rollout.
 1. New revision during a rollout.
-1. Hypervisor Cluster unreachable while the Management Cluster proceeds.
+1. A managed cluster unreachable while the management cluster proceeds.
 1. Two sets targeting one cluster.
 1. Unhealthy nodes exhausting the budget.
 1. Secret rotation between builds.
@@ -479,16 +463,16 @@ Disposable Talos clusters, created with `talosctl cluster create`, for integrati
 
 ## 15. Repository and structure
 
-The controller lives in its own repository, `containdk/talos-machineconfig-controller`, laid out like `kube-ovn-edge`: a Go module at the root, `vX.Y.Z` tags, `ci.yaml` and `cd.yaml` workflows building the image, and a separate `component-talos-machineconfig-controller` repository wrapping it for distributions.
+The controller lives in its own repository, `containdk/talos-machineconfig-controller`: a Go module at the root, `vX.Y.Z` tags, and `ci.yaml` and `cd.yaml` workflows building the image. Contain packages it for its distributions from a separate repository.
 
-The shared package lives here too, under `pkg/`, so bob and the pipeline task import it by tag. Putting it in bob would force the controller to import the nested bob module by commit pseudo-version, since contain-iaas tags do not version it.
+The shared package lives here too, under `pkg/`, so tools that write configuration import it by tag. Keeping it in one of those tools would force the controller to import that tool's module, and Contain's bootstrap tool is not versioned as a module of its own.
 
 ```text
 talos-machineconfig-controller/
 ├── api/v1alpha1/                  # TalosCluster, MachineConfigSet
 ├── cmd/
 │   ├── controller/
-│   └── compose/                   # the pipeline task binary
+│   └── compose/                   # the composer binary
 ├── pkg/machineconfig/             # the contract: compose, tokenize, resolve, layout
 ├── internal/
 │   ├── controller/
@@ -502,48 +486,41 @@ talos-machineconfig-controller/
 └── test/{integration,e2e}/
 ```
 
-The composer binary ships in the same image as the controller, so one tag pins both halves of the contract, and the Tekton task and bob's `dagger.json` or `go.mod` move together under Renovate.
+The composer binary ships in the same image as the controller, so one tag pins both halves of the contract, and a pipeline that runs the image and a tool that imports the package move together when they pin the same tag.
 
 ## 16. Out of scope
 
-Talos upgrades (tuppr, decision 20), Kubernetes upgrades (tuppr, until section 17 decides otherwise), provisioning and bootstrap (bob, Scoop), patch rendering (Conductor and the cluster type), composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
+Talos upgrades (tuppr, decision 20), Kubernetes upgrades (tuppr, until section 17 decides otherwise), provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
 
 ## 17. Open questions
 
-1. Who writes the per-cluster Secret with `talos-secrets.yaml` and `bootstrap-secrets.yaml` on the Management Cluster, and when: bob at pivot time, like `talosconfig-<cluster>`, or OpenBao through External Secrets as the proof of concept did.
-1. The Management Cluster's own PKI today exists only in the handoff bundle. Seeding it into the cluster it protects needs an explicit decision.
 1. Whether `node.yaml` should carry more than the four fields, for example the bootstrap-node flag.
-1. What `bob build reconciliation-repo` does to the `talos/` directories on a repeated build.
-1. Who closes the `conductor bootstrap` gap in the pipeline, section 3.0, and whether that is a containerised subset of bob or a Conductor feature.
-1. Whether bob's inline manifests patch becomes a cluster type patch or stays a composer step.
-1. Whether the composer runs as a Tekton task or as a Conductor engine. A task keeps Conductor free of Talos tooling.
 
 Raised while building the first draft:
 
 1. Talos applies bootstrap manifests (inline and extra manifests, CNI, CoreDNS, proxy) only when the object does not exist yet, so a change to them reaches the cluster neither live nor through a reboot. They are classified as needing a reboot today. They need either a fourth diff class or a move out of machine configuration into Flux.
 1. Public certificates are tokenized too. Leaving them in clear would put the placeholder certificates into Git and onto nodes.
-1. A secrets bundle with an AES-CBC encryption secret cannot be resolved. Confirm the cna1 bundle uses secretbox.
+1. A secrets bundle with an AES-CBC encryption secret cannot be resolved. Bundles that Talos generates today use secretbox.
 1. A rollout restarted by drift has the same digest as the approved one, so an approval still in spec allows another reboot. Decide whether an approval is consumed by its rollout.
 1. A failed apply or stage action fails the node only at the health or reboot timeout. Feeding action errors into `Decide` would shorten that.
-1. bob should build its ISO configurations through compose with the placeholder bundle, tokenize and resolve, so they equal what the controller applies by construction.
-1. Where the controller's `GitRepository` credentials come from, and which namespace holds it.
+1. Which namespace holds the controller's `GitRepository`, and where its credentials come from.
 1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.
 1. From the comparison with Omni: an explicit check that a node is in maintenance mode, which today is only kept safe by its configuration read failing, and a per-node hold an operator can set to keep one node out of every rollout.
 
 Raised by the review of tuppr and kangal-patch, decision 20:
 
-1. Whether this controller takes Kubernetes component upgrades over from tuppr. The images are live configuration that is already in Git, and applying them here would stop `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs three things: control planes before workers when a diff changes Kubernetes images, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits the pipeline better than the controller. A yes amends `hypervisor-capi-alternative.md` in contain-iaas.
+1. Whether this controller takes Kubernetes component upgrades over from tuppr. The images are live configuration that is already in Git, and applying them here would stop `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs three things: control planes before workers when a diff changes Kubernetes images, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits a CI pipeline better than the controller. A yes also changes how Contain splits upgrades between tuppr and this controller.
 1. How tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
 1. A preflight check against the Talos and Kubernetes support matrix, as kangal-patch has, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller.
 
 ## 18. Working instructions
 
-Work incrementally. Phase 0 and Phase 1 come first and end in a decision record, a bob pull request and a contain-tekton pull request. Do not start the controller until the contract is merged.
+Work incrementally. Phase 0 and Phase 1 come first and end in a decision record and in the changes to the tools that write configuration. Do not start the controller until the contract is merged.
 
-For each phase: a short design, the interfaces, the smallest increment, tests, lint and build, unresolved assumptions, and the next step. Prefer the Talos machinery and controller-runtime over shelling out. Keep `docs/decisions.md` in the controller's area for implementation choices; platform decisions go to contain-iaas.
+For each phase: a short design, the interfaces, the smallest increment, tests, lint and build, unresolved assumptions, and the next step. Prefer the Talos machinery and controller-runtime over shelling out. Keep `docs/decisions.md` for implementation choices.
 
-Definition of done for release 1: configuration changes merged to `main`, whether from a bootstrap build or from the enablement pipeline, reach every node of the Management Cluster and of each Hypervisor Cluster, without a reboot where Talos allows it and through an approved drain and reboot where it does not; drift is detected and corrected within the documented rules; no reboot ever happens without an approval for that exact change; and rollouts survive controller restarts.
+Definition of done for release 1: configuration changes merged to `main`, whether written at installation or by a pipeline, reach every node of the management cluster and of each managed cluster, without a reboot where Talos allows it and through an approved drain and reboot where it does not; drift is detected and corrected within the documented rules; no reboot ever happens without an approval for that exact change; and rollouts survive controller restarts.
 
 ## 19. Publishing the project
 
@@ -559,15 +536,15 @@ Status: the end-to-end tests cover the approval gate and an approved drain and r
 
 | Area | Today | Needed |
 | :--- | :--- | :--- |
-| Token grammar and layout | `${bootstrap-secret:<group>.<key>}` follows bob's `bootstrap-secrets.yaml`, and the layout under `reconciliation/clusters/<cluster>/.generated/talos/` follows the reconciliation repository. | Document the token families, `node.yaml` and the directory layout as a general contract, with the `bootstrap-secret` family optional. Accept configurations without tokens, and a cluster Secret format that someone without bob can produce. |
-| Composer | `cmd/compose` is written for the Tekton enablement task and Conductor's per-node patches. | Keep it in the image, documented as one optional way to produce the contract. |
-| Terms and links | The docs speak of the Management Cluster, Hypervisor Clusters, the ZoneGroup, Tier 0, bob, Conductor and the enablement pipeline, and link into contain-iaas. | Describe a management cluster that manages Talos clusters. Move the Contain deployment to a page of its own, and replace links into contain-iaas with the facts they stand for. |
-| Instance facts | The plan, samples and operations pages name cna1, its Talos version and its single control-plane Management Cluster. | Remove them. State the single control-plane rule for any cluster the controller runs on. `config/samples/` holds generic objects. |
+| Token grammar and layout | Done: `docs/contract.md` describes the layout, `node.yaml`, both token families and the cluster Secret; configurations without tokens resolve, and `bootstrap-secrets.yaml` is optional. | Nothing. |
+| Composer | Done: `docs/contract.md` section 6 documents `compose` as one of three ways to produce the layout. | Nothing. |
+| Terms and links | Done: the documentation describes a management cluster that manages Talos clusters, and `docs/contain.md` describes the Contain deployment. | Nothing. |
+| Instance facts | Done: no page names a Contain site, and `config/samples/` holds generic objects. | Nothing. |
 | Source namespace | Done: `--allowed-source-namespaces`, section 12. | Nothing. |
 | Integration tests | `make test-e2e` creates disposable clusters with `talosctl cluster create`, Docker or QEMU, and adopts what they run. | Nothing for publishing. Section 14 lists the scenarios still to build. |
 | Agent and contributor rules | `AGENTS.md` defers to the containdk workspace and `contain-iaas/AGENTS.md`. | Self-contained contribution rules: commits, comments, testing and the safety rules. |
 | API group | `talos.netic.dk`. | Nothing: it stays, because Netic publishes the project. |
-| Decision record and security notes | `docs/decisions.md` and `docs/security.md` refer to Tier 0 controls and contain-iaas records. | Keep the reasoning, and drop the platform-specific controls and instance facts. |
+| Decision record and security notes | Done: the decisions keep their reasoning and say where they follow from the Contain deployment. | Nothing. |
 
 The `component-*` repository that packages the controller for Contain distributions stays internal.
 
@@ -584,3 +561,8 @@ The repository itself needs more than neutral text:
 | Switch | Not started. | Netic's sign-off, then the visibility change. Both are human steps. |
 
 The project is Netic's, and Netic builds Contain on it. The README may say so in a sentence and link to Contain. The documentation stays about the controller: Contain appears as one way it is deployed, never as a requirement or an advertisement.
+
+[contain]: contain.md
+[decisions]: decisions.md
+[operations]: operations.md
+[reboot-classification]: reboot-classification.md

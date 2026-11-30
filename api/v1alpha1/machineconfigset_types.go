@@ -61,7 +61,7 @@ type RebootApproval struct {
 
 // DrainPolicy controls node draining before a reboot.
 type DrainPolicy struct {
-	// Timeout for all evictions on one node to complete. Size it for VM live migration on hypervisors.
+	// Timeout for all evictions on one node to complete. Size it for what a drain moves, such as VM live migration.
 	// +kubebuilder:default="30m"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitempty"`
@@ -156,7 +156,7 @@ type MachineConfigSetSpec struct {
 	Mode ConfigMode `json:"mode,omitempty"`
 
 	// Path in the artifact to the directory with one subdirectory per node,
-	// such as reconciliation/clusters/<cluster>/.generated/talos.
+	// such as clusters/<cluster>/talos.
 	// +kubebuilder:validation:MinLength=1
 	Path string `json:"path"`
 

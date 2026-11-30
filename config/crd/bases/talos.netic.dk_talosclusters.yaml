@@ -92,7 +92,7 @@ spec:
               talosconfigSecretRef:
                 description: |-
                   TalosconfigSecretRef holds the mTLS client configuration for the Talos API.
-                  The key defaults to "talosconfig". bob writes it as talosconfig-<cluster>.
+                  The key defaults to "talosconfig".
                 properties:
                   key:
                     description: Key in the Secret. Each field that uses this type

@@ -93,7 +93,7 @@ spec:
               path:
                 description: |-
                   Path in the artifact to the directory with one subdirectory per node,
-                  such as reconciliation/clusters/<cluster>/.generated/talos.
+                  such as clusters/<cluster>/talos.
                 minLength: 1
                 type: string
               rollout:
@@ -122,7 +122,7 @@ spec:
                       timeout:
                         default: 30m
                         description: Timeout for all evictions on one node to complete.
-                          Size it for VM live migration on hypervisors.
+                          Size it for what a drain moves, such as VM live migration.
                         type: string
                     type: object
                   healthChecks:

@@ -1,7 +1,7 @@
-# Health checks on the Management Cluster run with the controller's own service
+# Health checks on the cluster the controller runs on use its own service
 # account, so it needs read access to the kinds the checks name. This grants the
 # workload kinds the samples use. A check on another kind needs a binding of its
-# own; checks on a Hypervisor Cluster run with its kubeconfig instead.
+# own; checks on a remote cluster run with that cluster's kubeconfig instead.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
