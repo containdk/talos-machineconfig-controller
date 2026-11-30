@@ -214,9 +214,22 @@ func testApprovedReboot(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: workloadNamespace, Name: workloadName},
 	}))
 
+	// The first worker reboots and keeps the operator's cordon. A cordoned
+	// node counts as unavailable, so with a budget of one the second worker
+	// waits until the operator brings the first back.
+	waitForSet(t, 20*time.Minute, plain.Name+" to wait for the disruption budget", func(s *v1alpha1.MachineConfigSet) bool {
+		h, p := nodeStatus(s, held.Name), nodeStatus(s, plain.Name)
+		return h != nil && p != nil &&
+			(h.Phase == v1alpha1.NodeCompleted || h.Phase == v1alpha1.NodeInSync) &&
+			strings.Contains(p.Message, "disruption budget") && strings.Contains(p.Message, held.Name)
+	})
+	assert.True(t, nodeUnschedulable(t, held.Name), "%s lost the cordon an operator set", held.Name)
+	assert.Equal(t, bootID(t, plain.Name), boots[plain.Name], "%s rebooted while the budget was used", plain.Name)
+	setUnschedulable(t, held.Name, false)
+
 	// The controller runs on the only control plane, so that node pauses on
 	// the controller-node gate, which comes before the single control-plane one.
-	set = waitForSet(t, 30*time.Minute, "both workers rebooted and the control plane paused", func(s *v1alpha1.MachineConfigSet) bool {
+	set = waitForSet(t, 20*time.Minute, "both workers rebooted and the control plane paused", func(s *v1alpha1.MachineConfigSet) bool {
 		c := nodeStatus(s, cp.Name)
 		if c == nil || c.Phase != v1alpha1.NodePaused {
 			return false
@@ -240,7 +253,6 @@ func testApprovedReboot(t *testing.T) {
 	assert.Equal(t, bootID(t, cp.Name), boots[cp.Name], "control plane boot ID")
 	assert.Contains(t, nodeStatus(set, cp.Name).Message, "never reboots the node it runs on")
 
-	assert.True(t, nodeUnschedulable(t, held.Name), "%s lost the cordon an operator set", held.Name)
 	assert.False(t, nodeUnschedulable(t, plain.Name), "%s still cordoned after its reboot", plain.Name)
 }
 

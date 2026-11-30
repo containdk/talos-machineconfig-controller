@@ -33,7 +33,7 @@ make test-e2e E2E_PROVISIONER=qemu     # QEMU, adds the reboot scenarios, asks f
 | In `Reconcile`, the label change is tried, verified and committed on every node without a reboot. | Skipped | Yes |
 | A change to `machine.env`, which needs a reboot, stops at `AwaitingApproval` with the digest in the `ApprovalRequired` condition. Nothing is written, cordoned or rebooted. | Yes | Yes |
 | An approval for another digest is ignored: the rollout stays `AwaitingApproval`, and nothing is written, cordoned or rebooted. | Yes | Yes |
-| Once approved, each worker is drained, staged and rebooted in turn. The first worker was cordoned by hand and runs a pod whose PodDisruptionBudget refuses eviction: the drain waits and names that pod, goes on once the budget is removed, and leaves the node cordoned. The second worker is uncordoned after its reboot. The control plane pauses, because the controller runs there. | Skipped | Yes |
+| Once approved, each worker is drained, staged and rebooted in turn. The first worker was cordoned by hand and runs a pod whose PodDisruptionBudget refuses eviction: the drain waits and names that pod, goes on once the budget is removed, and leaves the node cordoned. Because a cordoned node counts against the cluster disruption budget of one, the second worker waits until the first is uncordoned, then reboots and is uncordoned. The control plane pauses, because the controller runs there. | Skipped | Yes |
 
 Talos in a container refuses a reboot and has no boot ID.
 The controller checks the boot ID before it commits a try, so on Docker it never commits.
