@@ -49,7 +49,8 @@ type Client interface {
 	// PersistedConfig returns the configuration the node boots with: the
 	// MachineConfig resource with ID "persistent". A try changes only the active
 	// one; a staged apply changes only this one. ErrNotPersisted means the node
-	// has none, which only happens in maintenance mode.
+	// has none: Talos 1.14 creates it only on a no-reboot or staged apply, not
+	// when the node boots from its STATE partition alone.
 	PersistedConfig(ctx context.Context, node string) ([]byte, error)
 	// Apply applies a resolved configuration. dryRun returns Talos's summary without applying.
 	Apply(ctx context.Context, node string, cfg []byte, mode ApplyMode, dryRun bool) (ApplyResult, error)

@@ -77,6 +77,7 @@ The Talos actions are recorded in the node's `lastAction` before they run, and a
 
 Talos keeps two `MachineConfig` resources per node: the active one, which runs, and the persisted one, which the next boot loads.
 The controller reads both and passes `InSync` and `PersistedInSync` to `Decide`.
+An installed node has no persisted resource after a boot until the next `no-reboot` or `staged` apply; `Decide` then takes the active one in its place unless its own try is outstanding, [decisions.md][decisions] entry 21.
 Each Talos write moves them differently:
 
 | Action | Active | Persisted |
@@ -156,5 +157,6 @@ Each `TalosCluster` has its own credentials, clients, lease and progress.
 A failure in one cluster never blocks another.
 Two `MachineConfigSet` objects must not target the same cluster; the second is rejected.
 
+[decisions]: decisions.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

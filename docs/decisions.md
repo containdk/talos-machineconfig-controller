@@ -370,5 +370,26 @@ tuppr holds for nothing outside itself and can start an upgrade during a drain o
 
 Moving Kubernetes upgrades into this controller would amend the contain-iaas decision record.
 
+## 21. A missing persisted configuration is the one the node booted with
+
+**Context.**
+The controller read a missing `persistent` MachineConfig as maintenance mode and so as out of sync.
+The end-to-end test on QEMU showed otherwise: an installed Talos 1.14 node has no such resource after it boots.
+Talos creates it on a `no-reboot` or `staged` apply, and its configuration acquisition skips it when the STATE partition is the only source.
+A `try` apply changes only the active resource.
+A node in maintenance mode has no active configuration either, and the controller already stops at reading the active one.
+Every freshly installed node would have stayed `OutOfSync` for good.
+
+**Decision.**
+The observation records that the resource is missing, and `Decide` settles `PersistedInSync` before it does anything else.
+Without the resource, the persisted configuration is the one the node booted with, and only a try has changed the active configuration since.
+`PersistedInSync` is therefore true when the active configuration matches and this controller has no try outstanding on the node, and false otherwise.
+
+**Consequences.**
+A newly installed node is in sync once its active configuration matches Git.
+The controller's own try is still committed, because its recorded try keeps `PersistedInSync` false.
+A try someone else issues by hand after a boot is not seen; the controller treats the node as in sync until the try reverts on its timer, and then sees drift.
+Entry 9 is unaffected: a staged apply always creates the resource, so the check before a reboot reads it as before.
+
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

@@ -135,6 +135,7 @@ type decider struct {
 
 // Decide returns the next status and actions. See the package documentation.
 func Decide(in Input) Decision {
+	in.Nodes = resolveMissingPersisted(in.Nodes, in.Status.Nodes)
 	d := &decider{
 		in:  in,
 		now: metav1.NewTime(in.Now),
@@ -154,6 +155,30 @@ func Decide(in Input) Decision {
 		Events:       d.events,
 		RequeueAfter: d.requeue,
 	}
+}
+
+// resolveMissingPersisted sets PersistedInSync for nodes without a persisted
+// MachineConfig resource, in a copy of nodes. Talos creates that resource only
+// on a no-reboot or staged apply, and not when a node boots with its STATE
+// partition as the only source, so an installed node has none until the first
+// such apply. Its persisted configuration is then the one it booted with, and
+// only a try has changed the active one since. The active configuration stands
+// in for the persisted one unless this controller has a try outstanding on the
+// node. A try someone else issued is not seen; it reverts on its own timer and
+// shows as drift. Decision 21 records this.
+func resolveMissingPersisted(nodes map[string]Observation, status []v1alpha1.NodeStatus) map[string]Observation {
+	trying := make(map[string]bool, len(status))
+	for _, n := range status {
+		trying[n.Name] = n.Try != nil
+	}
+	out := make(map[string]Observation, len(nodes))
+	for name, o := range nodes {
+		if o.PersistedMissing {
+			o.PersistedInSync = o.InSync && !trying[name]
+		}
+		out[name] = o
+	}
+	return out
 }
 
 func (d *decider) active() bool {
