@@ -33,7 +33,7 @@ type DisruptionBudget struct {
 // TalosClusterSpec describes how to reach one Talos cluster.
 type TalosClusterSpec struct {
 	// TalosconfigSecretRef holds the mTLS client configuration for the Talos API.
-	// The key defaults to "talosconfig". bob writes it as talosconfig-<cluster>.
+	// The key defaults to "talosconfig".
 	TalosconfigSecretRef SecretKeyReference `json:"talosconfigSecretRef"`
 
 	// Context selects a context in the talosconfig. Empty means the current context.

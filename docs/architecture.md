@@ -5,28 +5,28 @@ This document describes the parts of the controller and how one reconcile runs.
 
 ## 1. Scope
 
-The controller runs as one Deployment on the Management Cluster.
-It applies the machine configuration committed under `reconciliation/clusters/<cluster>/.generated/talos/` to the nodes of:
+The controller runs as one Deployment on one cluster, here called the management cluster.
+It applies the machine configuration committed to Git to the nodes of:
 
-- the Management Cluster itself;
-- every Hypervisor Cluster of the ZoneGroup.
+- the management cluster itself;
+- every other Talos cluster it has a `TalosCluster` for.
 
 It applies configuration and nothing else.
 It does not compose configuration, provision or remove nodes, upgrade Talos or Kubernetes, or generate secrets.
 
 ## 2. Inputs
 
-Each node has a directory in the reconciliation repository:
+Each node has a directory in the configuration repository, under the path its cluster's `MachineConfigSet` names:
 
 ```text
-reconciliation/clusters/<cluster>/.generated/talos/<node>/
+<path>/<node>/
 ├── machineconfig.yaml   # complete, validated, secrets as tokens
 └── node.yaml            # name, role, zone, Talos API address
 ```
 
 The set of directories is the node set of the cluster.
-`pkg/machineconfig` writes these files, through bob at bootstrap and through the composer task in the enablement pipeline.
-Secret fields are tokens: `${talos-secret:<path>}` for fields of the Talos secrets bundle, and `${bootstrap-secret:<group>.<key>}` for values from `bootstrap-secrets.yaml`.
+`pkg/machineconfig` writes these files, through the `compose` command or through any tool that imports the package.
+Secret fields are tokens: `${talos-secret:<path>}` for fields of the Talos secrets bundle, and `${bootstrap-secret:<group>.<key>}` for values from a second file in the cluster Secret, `bootstrap-secrets.yaml`.
 
 Flux source-controller fetches the files through the controller's own `GitRepository`, `talos-machineconfig`, once a change has merged to `main`.
 
@@ -39,7 +39,7 @@ Flux source-controller fetches the files through the controller's own `GitReposi
 | Configuration resolver | `pkg/machineconfig` | Replaces the tokens from the cluster Secret in memory, parses and validates the result in strict mode, and computes its digest. |
 | Comparison | `internal/diff` | Compares the desired and active configuration after normalisation, and classifies each changed path as live, ignored or needing a reboot. See [reboot-classification.md][reboot-classification]. |
 | Talos client | `internal/talos` | Reads the active and the persisted configuration, runs dry runs, applies in `try`, `no-reboot` or `staged` mode, reboots, reads boot ID, service health, etcd members and member health. Connects with the cluster's `talosconfig`. |
-| Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the Management Cluster and the `kubeconfig-<cluster>` Secret for a Hypervisor Cluster. |
+| Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the management cluster and the `kubeconfig-<cluster>` Secret for any other cluster. |
 | Rollout state machine | `internal/rollout` | `Decide`: from persisted status and fresh observations, returns the next status and the actions to run. |
 | Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. |
 
