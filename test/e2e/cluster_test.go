@@ -100,7 +100,7 @@ endpoints:
 		"--name", e.name,
 		"--state", e.stateDir(),
 		"--talosconfig-destination", e.talosconfig,
-		"--workers", "1",
+		"--workers", "2",
 		"--config-patch", "@"+patchFile,
 	)
 	// talosctl merges the new cluster into $KUBECONFIG and switches its

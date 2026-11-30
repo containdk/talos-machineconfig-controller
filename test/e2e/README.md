@@ -10,7 +10,7 @@ make test-e2e E2E_PROVISIONER=qemu     # QEMU, adds the reboot scenarios, asks f
 
 ## 1. What a run does
 
-1. Creates a cluster with `talosctl cluster create`: one control plane and one worker.
+1. Creates a cluster with `talosctl cluster create`: one control plane and two workers.
    A config patch points a registry mirror at the host, over plain HTTP.
 1. Starts two containers on the host: a registry for the controller image, and an nginx that serves the Flux artifacts.
    Nodes and pods reach both through the cluster network's gateway.
@@ -32,7 +32,8 @@ make test-e2e E2E_PROVISIONER=qemu     # QEMU, adds the reboot scenarios, asks f
 | In `DiffOnly`, a node label change is reported as `KubeNodeConfig/labels`, class Live, and applied nowhere. | Yes | Yes |
 | In `Reconcile`, the label change is tried, verified and committed on every node without a reboot. | Skipped | Yes |
 | A change to `machine.env`, which needs a reboot, stops at `AwaitingApproval` with the digest in the `ApprovalRequired` condition. Nothing is written, cordoned or rebooted. | Yes | Yes |
-| Once approved, the worker is drained, staged, rebooted and uncordoned. The control plane pauses, because the controller runs there. | Skipped | Yes |
+| An approval for another digest is ignored: the rollout stays `AwaitingApproval`, and nothing is written, cordoned or rebooted. | Yes | Yes |
+| Once approved, each worker is drained, staged and rebooted in turn. The first worker was cordoned by hand and runs a pod whose PodDisruptionBudget refuses eviction: the drain waits and names that pod, goes on once the budget is removed, and leaves the node cordoned. Because a cordoned node counts against the cluster disruption budget of one, the second worker waits until the first is uncordoned, then reboots and is uncordoned. The control plane pauses, because the controller runs there. | Skipped | Yes |
 
 Talos in a container refuses a reboot and has no boot ID.
 The controller checks the boot ID before it commits a try, so on Docker it never commits.
@@ -41,7 +42,7 @@ That is why the Docker run stops short of the live and reboot paths.
 ## 3. Requirements
 
 - Docker, `talosctl` and `kubectl` on the `PATH`.
-- About 5 GiB of memory free for the two nodes and the helpers.
+- About 7 GiB of memory free for the three nodes and the helpers.
 - Internet access for the Talos, registry and nginx images, and for QEMU the Image Factory ISO.
 - For QEMU, QEMU itself and root, which its networking needs on Linux and macOS alike.
   `make test-e2e` runs only the compiled test binary under `sudo`. On Linux, KVM as well.
