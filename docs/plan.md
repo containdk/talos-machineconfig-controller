@@ -73,7 +73,7 @@ The placeholder bundle makes the output deterministic and lets the pipeline run 
 
 At installation, the tool that installs the cluster composes with the real secrets as before, and runs the same composer with the placeholder bundle to write the Git copy. Both calls go through the shared package, and the installation tool keeps no composition logic of its own. Any step it adds outside the patches moves into the shared composer or into a patch, or the next composition would silently remove it.
 
-Contain's pipeline, the tools it runs and the dependency it has to close first are in [contain.md][contain] section 3.
+[contain.md][contain] section 2 describes how Contain runs this pipeline.
 
 ### 3.1. The shared package
 
@@ -120,7 +120,7 @@ Resolution is the inverse: load the file as a document tree, set the secret path
 
 One Secret per cluster on the management cluster, in the controller's namespace, with two keys: `talos-secrets.yaml` and `bootstrap-secrets.yaml`.
 Only the controller reads it. The composer never does.
-Who writes it and when is up to the installation; [contain.md][contain] section 6 lists the open question for Contain.
+Who writes it and when is up to the installation.
 
 ### 3.5. Order of operations
 
@@ -129,7 +129,7 @@ Who writes it and when is up to the installation; [contain.md][contain] section 
 1. The result is committed, the merge gate passes, and a human merges to `main`.
 1. The controller sees the new artifact and rolls it out, section 8.
 
-A repeated composition with unchanged inputs produces an identical tree, and the controller does nothing. Contain's bootstrap and day-2 sequences are in [contain.md][contain] section 3.
+A repeated composition with unchanged inputs produces an identical tree, and the controller does nothing.
 
 ## 4. Architecture
 
@@ -394,7 +394,7 @@ Section 2. Acceptance: the decision record is accepted, the comparison rules are
 - Add the `talos-secret` token family, the secret field path list, tokenization and resolution.
 - Add the placeholder secrets bundle and the deterministic Git copy.
 - Add the `compose` command and ship it in the controller image.
-- Contain's integration: render `node.yaml` with the patches, write the tree at bootstrap, and run the composer in the CI pipeline. [contain.md][contain] section 3 describes the result.
+- Contain's integration: render `node.yaml` with the patches, write the tree at bootstrap, and run the composer in the CI pipeline. [contain.md][contain] section 2 describes the result.
 
 Acceptance: a composition at installation and one in the pipeline, from the same inputs, produce byte-identical trees, no secret value appears in Git, and the gate fails on a patch that does not compose or validate.
 
@@ -428,7 +428,7 @@ Acceptance: a reboot-requiring change waits for an approval, an approval for an 
 
 ### Phase 7. Packaging and operations
 
-A release image and manifest, and packaging for Contain, [contain.md][contain] section 5. Metrics, events, structured logs, pause, resume, approval and recovery procedures in [operations.md][operations], example manifests in `config/samples/`.
+A release image and manifest, and packaging for Contain. Metrics, events, structured logs, pause, resume, approval and recovery procedures in [operations.md][operations], example manifests in `config/samples/`.
 
 Acceptance: the controller reaches a real installation through its normal deployment path, operators inspect progress and approve reboots with Git and kubectl, and no reboot happens through an undocumented path.
 
@@ -495,8 +495,6 @@ Talos upgrades (tuppr, decision 20), Kubernetes upgrades (tuppr, until section 1
 ## 17. Open questions
 
 1. Whether `node.yaml` should carry more than the four fields, for example the bootstrap-node flag.
-
-The questions about Contain's integration, such as who writes the cluster Secret there, are in [contain.md][contain] section 6.
 
 Raised while building the first draft:
 

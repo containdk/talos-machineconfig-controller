@@ -85,6 +85,6 @@ A token left unresolved is an error.
 - The pinned snapshot ConfigMaps hold tokenized configuration, the same content as Git, and no secret.
 - The configuration digest is computed in memory and only the digest leaves the controller.
 
-[contain.md][contain] describes how the Contain deployment places the controller and where its Secrets come from.
+[contain.md][contain] describes how the Contain deployment uses the controller.
 
 [contain]: contain.md
