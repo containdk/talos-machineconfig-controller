@@ -27,7 +27,7 @@ The Makefile installs its other tools into `bin/tools` at pinned versions.
 Run `make test` and `make lint` before you open a pull request.
 Run `make test-e2e` when you change how the controller talks to Talos or Kubernetes: envtest runs as cluster administrator and fakes Talos, so RBAC, cache scope and Talos behaviour only show there.
 
-Tests use `github.com/neticdk/go-stdlib/assert` and `require`.
+Tests use `github.com/stretchr/testify/assert` and `require`, with the expected value before the actual one.
 Test `rollout.Decide` with table-driven unit tests; it needs no fakes.
 
 ## 3. Safety rules

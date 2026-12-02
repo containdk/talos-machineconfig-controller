@@ -51,7 +51,7 @@ Doc comments say what the thing does in one sentence.
 
 ## 5. Testing
 
-- Use `github.com/neticdk/go-stdlib/assert` and `require`.
+- Use `github.com/stretchr/testify/assert` and `require`. Pass the expected value before the actual one, and compare a nil slice or map with `assert.Nil` or `assert.Empty`, because `Equal` compares types strictly.
 - Run `make test`. It runs every package with `-race` against envtest for Kubernetes 1.37.
 - Run `make test-e2e` after a change to how the controller talks to Talos or Kubernetes. envtest runs as cluster admin and fakes Talos, so RBAC, cache scope and real Talos behaviour show up only there. `test/e2e/README.md` covers the Docker and QEMU provisioners.
 - Test `rollout.Decide` with table-driven unit tests. It needs no fakes.

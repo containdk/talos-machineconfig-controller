@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neticdk/go-stdlib/assert"
-	"github.com/neticdk/go-stdlib/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"

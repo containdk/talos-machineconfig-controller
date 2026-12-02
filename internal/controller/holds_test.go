@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/neticdk/go-stdlib/assert"
+	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -78,7 +78,7 @@ func TestUpgradeHolds(t *testing.T) {
 
 	t.Run("a cluster without tuppr has no hold", func(t *testing.T) {
 		rd := errReader{err: &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "tuppr.home-operations.com", Kind: "TalosUpgrade"}}}
-		assert.Equal(t, upgradeHolds(context.Background(), rd), nil)
+		assert.Nil(t, upgradeHolds(context.Background(), rd))
 	})
 	t.Run("a listing that fails otherwise holds", func(t *testing.T) {
 		rd := errReader{err: errors.New("connection refused")}
