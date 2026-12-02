@@ -81,7 +81,7 @@ jobs:
     # Slow, so a pull request runs it only when labelled e2e-qemu.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'e2e-qemu')
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

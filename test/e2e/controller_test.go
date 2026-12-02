@@ -56,6 +56,7 @@ func TestController(t *testing.T) {
 		{"a reboot-requiring change waits for approval", false, testAwaitsApproval},
 		{"an approval for another digest is ignored", false, testOtherDigestIgnored},
 		{"an approved reboot drains and reboots the workers and never the controller's node", true, testApprovedReboot},
+		{"the controller upgrades Talos on the workers and never on its own node", true, testTalosUpgrade},
 	}
 	for _, s := range steps {
 		ok := t.Run(s.name, func(t *testing.T) {
