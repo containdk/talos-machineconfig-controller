@@ -44,15 +44,22 @@ func upgradePatch(t *testing.T, target string) string {
 	require.NotEqual(t, image, next, "installer %s already names %s", image, target)
 	t.Logf("installer %s becomes %s", image, next)
 
-	// The patch goes where the adopted configuration names the image.
-	v1alpha1Image := false
+	// The patch goes where the adopted configuration names the image. Talos
+	// 1.14 rejects machine.install beside an UnattendedInstallConfig, so that
+	// document wins whenever the configuration has one.
+	unattended, v1alpha1Image := false, false
 	for _, n := range env.nodes {
-		if strings.Contains(string(env.adopted[n.Name]), "        image: "+image) {
+		adopted := string(env.adopted[n.Name])
+		if strings.Contains(adopted, "kind: UnattendedInstallConfig") {
+			unattended = true
+		}
+		if strings.Contains(adopted, "        image: "+image) {
 			v1alpha1Image = true
 		}
 	}
+	t.Logf("adopted configuration: UnattendedInstallConfig=%t, machine.install.image=%t", unattended, v1alpha1Image)
 	// One v1alpha1 patch document carries both machine fields.
-	if v1alpha1Image {
+	if v1alpha1Image && !unattended {
 		return liveChange + fmt.Sprintf("---\nmachine:\n  env:\n    E2E_MARKER: reboot\n  install:\n    image: %s\n", next)
 	}
 	return rebootChange + fmt.Sprintf("---\napiVersion: v1alpha1\nkind: UnattendedInstallConfig\ninstaller:\n  image: %s\n", next)
