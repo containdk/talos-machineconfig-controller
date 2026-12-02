@@ -116,6 +116,9 @@ func setup(ctx context.Context) (*environment, error) {
 	dir := os.Getenv("E2E_WORKDIR")
 	if dir == "" {
 		dir, err = os.MkdirTemp("", "tmc-e2e-")
+		if err == nil {
+			err = chownToSudoUser(dir)
+		}
 	} else {
 		err = os.MkdirAll(dir, 0o755)
 	}
@@ -236,4 +239,19 @@ func repoRoot() (string, error) {
 		}
 		dir = parent
 	}
+}
+
+// chownToSudoUser gives a directory created under sudo to the user who ran
+// sudo. Docker Desktop on macOS mounts the artifacts below it as that user,
+// and cannot reach them in a directory only root may enter.
+func chownToSudoUser(dir string) error {
+	uid, err := strconv.Atoi(os.Getenv("SUDO_UID"))
+	if err != nil {
+		return nil
+	}
+	gid, err := strconv.Atoi(os.Getenv("SUDO_GID"))
+	if err != nil {
+		return nil
+	}
+	return os.Chown(dir, uid, gid)
 }
