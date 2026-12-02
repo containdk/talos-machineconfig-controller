@@ -57,6 +57,8 @@ That is why the Docker run stops short of the live and reboot paths.
 | `E2E_SUBNET` | `10.66.0.0/24` | Cluster network. Its first address is the gateway the nodes use to reach the helpers. |
 | `E2E_WORKDIR` | a new temporary directory | Where the talosconfig, kubeconfig, artifacts and diagnostics go. A temporary directory is removed after a passing run. |
 | `E2E_KEEP` | unset | Leave the cluster and helpers running; the log prints how to remove them. |
+| `E2E_NAMESERVERS` | unset | Comma-separated DNS servers for the nodes, such as `1.1.1.1,8.8.8.8`. Set it when the nodes cannot pull their installer because talosctl's DNS forwarder on the gateway does not answer, as on macOS behind a local DNS proxy. |
+| `E2E_UPGRADE_TO` | `v1.14.7` | The Talos release the upgrade step moves the workers to. |
 
 The run never touches `~/.kube/config` or `~/.talos/config`.
 
