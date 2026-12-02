@@ -358,6 +358,8 @@ A Kubernetes version hold sits beside it. tuppr's `KubernetesUpgrade` rewrites t
 
 tuppr holds for nothing outside itself, so it can start an upgrade during this controller's drain or reboot. Section 17 lists the ways to close that.
 
+A prototype lets the controller do the Talos upgrade itself under `spec.rollout.talosUpgrade: Controller`, decision 23. The version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External`, the default, keeps the hold above.
+
 ## 10. Health checks
 
 Built in:

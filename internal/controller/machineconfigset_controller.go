@@ -97,6 +97,8 @@ type MachineConfigSetReconciler struct {
 	Resolve func(tokenized []byte, s machineconfig.Secrets) ([]byte, error)
 	Digest  func(cfg []byte) (string, error)
 	Version func(cfg []byte) (string, error)
+	// InstallerImage defaults to machineconfig.InstallerImage.
+	InstallerImage func(cfg []byte) (string, error)
 	// KubernetesVersions defaults to machineconfig.ReadKubernetesVersions.
 	KubernetesVersions func(cfg []byte) (machineconfig.KubernetesVersions, error)
 	Compare            func(desired, actual []byte) (diff.Result, error)
@@ -141,6 +143,9 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.Version == nil {
 			r.Version = machineconfig.TalosVersion
+		}
+		if r.InstallerImage == nil {
+			r.InstallerImage = machineconfig.InstallerImage
 		}
 		if r.KubernetesVersions == nil {
 			r.KubernetesVersions = machineconfig.ReadKubernetesVersions
@@ -360,6 +365,11 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 			}
 			log.Error(err, "action failed", "action", a.Type, "node", a.Node)
 			r.event(set, true, reasonActionFailed, msg)
+			if a.Type == rollout.ActionPullInstaller {
+				// Recorded on the node's upgrade status; the next node's
+				// pull still runs, so every failing node is reported.
+				continue
+			}
 			if a.Node != "" {
 				r.mu.Lock()
 				r.actionErrors[nodeKey{setKey, a.Node}] = msg
@@ -367,7 +377,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 				if tracked(a.Type) {
 					// A rejection is the node refusing the bytes; anything else
 					// is transport and is retried by Decide.
-					r.recordAction(ctx, set, a.Node, false, msg, errors.Is(err, talos.ErrRejected))
+					r.recordAction(ctx, set, a.Node, false, msg, errors.Is(err, talos.ErrRejected) || errors.Is(err, talos.ErrUpgradeFailed))
 				}
 			}
 			return ctrl.Result{RequeueAfter: actionRetryInterval}, nil
@@ -606,7 +616,7 @@ func (r *MachineConfigSetReconciler) forgetSet(key types.NamespacedName) {
 // tracked reports whether an action is recorded in the node's LastAction.
 func tracked(t rollout.ActionType) bool {
 	switch t {
-	case rollout.ActionDryRun, rollout.ActionApplyTry, rollout.ActionCommit, rollout.ActionApplyStaged, rollout.ActionReboot:
+	case rollout.ActionDryRun, rollout.ActionApplyTry, rollout.ActionCommit, rollout.ActionApplyStaged, rollout.ActionUpgrade, rollout.ActionReboot:
 		return true
 	}
 	return false
@@ -635,6 +645,31 @@ func (r *MachineConfigSetReconciler) recordAction(ctx context.Context, set *v1al
 	}
 	if err := r.patchStatus(ctx, base, set); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "recording the action outcome", "node", node)
+	}
+}
+
+// recordPull persists the outcome of an installer pull in the node's upgrade
+// status. Best effort like recordAction: a lost outcome is pulled again.
+func (r *MachineConfigSetReconciler) recordPull(ctx context.Context, set *v1alpha1.MachineConfigSet, node string, pullErr error) {
+	base := set.DeepCopy()
+	changed := false
+	for i := range set.Status.Nodes {
+		n := &set.Status.Nodes[i]
+		if n.Name != node || n.Upgrade == nil {
+			continue
+		}
+		n.Upgrade.Pulled = pullErr == nil
+		n.Upgrade.PullError = ""
+		if pullErr != nil {
+			n.Upgrade.PullError = truncate(pullErr.Error(), 256)
+		}
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if err := r.patchStatus(ctx, base, set); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "recording the installer pull", "node", node)
 	}
 }
 

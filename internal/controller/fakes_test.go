@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
+	"strings"
 	"sync"
 	"testing/fstest"
 	"time"
@@ -142,6 +144,13 @@ type fakeTalosNode struct {
 	version string
 	// forfeits counts the EtcdForfeitLeadership calls the node answered.
 	forfeits int
+	// images are the images pulled on the node.
+	images []string
+	// installed is the version an Upgrade wrote to the inactive slot; the next
+	// reboot boots it.
+	installed string
+	// upgradeErr fails the node's next Upgrade.
+	upgradeErr error
 }
 
 // fakeVersion returns the version named by a "talos=vX.Y.Z" word in the
@@ -152,6 +161,17 @@ func fakeVersion(resolved []byte) (string, error) {
 	}
 	for _, word := range bytes.Fields(resolved) {
 		if v, ok := bytes.CutPrefix(word, []byte("talos=")); ok {
+			return string(v), nil
+		}
+	}
+	return "", nil
+}
+
+// fakeInstallerImage returns the image named by an "installer=<image>" word,
+// or "" when there is none.
+func fakeInstallerImage(resolved []byte) (string, error) {
+	for _, word := range bytes.Fields(resolved) {
+		if v, ok := bytes.CutPrefix(word, []byte("installer=")); ok {
 			return string(v), nil
 		}
 	}
@@ -193,6 +213,8 @@ const (
 	opTry     = "ApplyTry"
 	opReboot  = "Reboot"
 	opForfeit = "EtcdForfeitLeadership"
+	opPull    = "PullImage"
+	opUpgrade = "Upgrade"
 )
 
 type fakeTalos struct {
@@ -268,7 +290,7 @@ func (f *fakeTalos) node(addr string) fakeTalosNode {
 	n := f.nodes[addr]
 	return fakeTalosNode{
 		active: bytes.Clone(n.active), persisted: bytes.Clone(n.persisted), bootID: n.bootID,
-		unreachable: n.unreachable, etcdHealthy: n.etcdHealthy, version: n.version, forfeits: n.forfeits,
+		unreachable: n.unreachable, etcdHealthy: n.etcdHealthy, version: n.version, forfeits: n.forfeits, installed: n.installed,
 	}
 }
 
@@ -392,6 +414,45 @@ func (c *fakeTalosClient) Reboot(_ context.Context, addr string) error {
 	}
 	n.active = bytes.Clone(n.persisted)
 	n.bootID += "-rebooted"
+	if n.installed != "" {
+		n.version, n.installed = n.installed, ""
+	}
+	return nil
+}
+
+func (c *fakeTalosClient) PullImage(_ context.Context, addr, image string) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	c.f.record(opPull + " " + addr + " " + image)
+	if err := c.f.opErr[opPull]; err != nil {
+		return err
+	}
+	n, err := c.node(addr)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(n.images, image) {
+		n.images = append(n.images, image)
+	}
+	return nil
+}
+
+func (c *fakeTalosClient) Upgrade(_ context.Context, addr, image string) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	c.f.record(opUpgrade + " " + addr + " " + image)
+	n, err := c.node(addr)
+	if err != nil {
+		return err
+	}
+	if n.upgradeErr != nil {
+		return n.upgradeErr
+	}
+	if !slices.Contains(n.images, image) {
+		return errors.New("installer image not pulled")
+	}
+	_, tag, _ := strings.Cut(image, ":")
+	n.installed = tag
 	return nil
 }
 

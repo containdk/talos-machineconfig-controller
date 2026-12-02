@@ -18,6 +18,12 @@ const (
 	// Ignored changes have no effect on an installed node, such as machine.install.
 	// They are still applied, because tuppr reads the installer image from the node.
 	Ignored Class = "Ignored"
+	// Upgrade is an installer image whose tag names another Talos version.
+	// Applying it changes nothing on the node; the node needs a Talos upgrade
+	// to that version. It ranks above Reboot. It does not count as Reboot:
+	// whether a node needs the upgrade depends on the version it runs, which
+	// the comparison of two configurations cannot know.
+	Upgrade Class = "Upgrade"
 )
 
 // Change is one differing path. Path never includes a value.
@@ -40,6 +46,16 @@ func (r Result) InSync() bool { return len(r.Changes) == 0 }
 func (r Result) RequiresReboot() bool {
 	for _, c := range r.Changes {
 		if c.Class == Reboot {
+			return true
+		}
+	}
+	return false
+}
+
+// RequiresUpgrade reports whether any change is classified Upgrade.
+func (r Result) RequiresUpgrade() bool {
+	for _, c := range r.Changes {
+		if c.Class == Upgrade {
 			return true
 		}
 	}

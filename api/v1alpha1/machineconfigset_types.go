@@ -37,6 +37,20 @@ const (
 	RebootPolicyManual RebootPolicy = "Manual"
 )
 
+// TalosUpgradePolicy says who upgrades Talos when the installer image in Git
+// names another Talos version than a node runs.
+// +kubebuilder:validation:Enum=External;Controller
+type TalosUpgradePolicy string
+
+const (
+	// TalosUpgradeExternal leaves the upgrade to another tool, such as tuppr.
+	// A node on another version waits in Preflight until it has been upgraded.
+	TalosUpgradeExternal TalosUpgradePolicy = "External"
+	// TalosUpgradeController upgrades the node itself, under the same approval
+	// and gates as a reboot. Experimental: a prototype for KUBERNETES-3832.
+	TalosUpgradeController TalosUpgradePolicy = "Controller"
+)
+
 // SourceReference points at a Flux source.
 type SourceReference struct {
 	// +kubebuilder:validation:Enum=GitRepository
@@ -109,6 +123,12 @@ type RolloutPolicy struct {
 	// +kubebuilder:default=Manual
 	// +optional
 	RebootPolicy RebootPolicy `json:"rebootPolicy,omitempty"`
+
+	// TalosUpgrade says whether this controller upgrades Talos on a node whose
+	// version differs from the one its configuration was composed for.
+	// +kubebuilder:default=External
+	// +optional
+	TalosUpgrade TalosUpgradePolicy `json:"talosUpgrade,omitempty"`
 
 	// ApprovedReboot approves the disruptive part of one rollout, by digest.
 	// +optional
@@ -198,6 +218,7 @@ const (
 	NodeOutOfSync        NodePhase = "OutOfSync"
 	NodeDraining         NodePhase = "Draining"
 	NodeStaging          NodePhase = "Staging"
+	NodeUpgrading        NodePhase = "Upgrading"
 	NodeRebooting        NodePhase = "Rebooting"
 	NodeRecovering       NodePhase = "Recovering"
 	NodeVerifying        NodePhase = "Verifying"
@@ -253,7 +274,7 @@ type ConfigChange struct {
 // persisted before the action runs, so after a crash the controller knows what
 // it may have done and recovers by observing the node rather than by guessing.
 type NodeAction struct {
-	// Type is DryRun, ApplyTry, Commit, ApplyStaged or Reboot.
+	// Type is DryRun, ApplyTry, Commit, ApplyStaged, Upgrade or Reboot.
 	Type string `json:"type"`
 
 	// Attempt counts issues of this action within the node's current phase.
@@ -271,8 +292,9 @@ type NodeAction struct {
 	// +kubebuilder:validation:MaxLength=256
 	Error string `json:"error,omitempty"`
 
-	// Rejected is set when the node refused the configuration itself, as
-	// opposed to a transport failure. A rejection is not retried.
+	// Rejected is set when the node refused the configuration itself, or an
+	// upgrade's installer exited non-zero, as opposed to a transport failure.
+	// A rejection is not retried.
 	// +optional
 	Rejected bool `json:"rejected,omitempty"`
 }
@@ -293,6 +315,38 @@ type TryStatus struct {
 	// CommitDeadline is the last moment a commit may be sent. Empty when unknown.
 	// +optional
 	CommitDeadline *metav1.Time `json:"commitDeadline,omitempty"`
+}
+
+// UpgradeStatus records a Talos upgrade of one node within a rollout. It
+// holds versions only; the installer image comes from the desired
+// configuration each time it is needed.
+type UpgradeStatus struct {
+	// From is the Talos version the node ran when the upgrade was planned.
+	From string `json:"from"`
+	// To is the Talos version the configuration was composed for.
+	To string `json:"to"`
+
+	// Pulled is set once the node pulled the installer image.
+	// +optional
+	Pulled bool `json:"pulled,omitempty"`
+	// PullAttempts counts installer pulls issued in this rollout.
+	// +optional
+	PullAttempts int32 `json:"pullAttempts,omitempty"`
+	// PullIssuedAt is when the last pull was issued.
+	// +optional
+	PullIssuedAt *metav1.Time `json:"pullIssuedAt,omitempty"`
+	// PullError is the error of the last pull.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	PullError string `json:"pullError,omitempty"`
+
+	// Installed is set once the installer wrote the new version to the
+	// inactive boot slot and exited zero. The node boots it on its next reboot.
+	// +optional
+	Installed bool `json:"installed,omitempty"`
+	// Done is set once the node came back on To and healthy.
+	// +optional
+	Done bool `json:"done,omitempty"`
 }
 
 // NodeStatus is the state of one node. It never holds configuration content.
@@ -359,6 +413,10 @@ type NodeStatus struct {
 	// Try is the try in flight, from the try apply until the commit lands.
 	// +optional
 	Try *TryStatus `json:"try,omitempty"`
+
+	// Upgrade is the Talos upgrade this rollout makes on the node, if any.
+	// +optional
+	Upgrade *UpgradeStatus `json:"upgrade,omitempty"`
 
 	// TalosVersion the node reported, when known.
 	// +optional

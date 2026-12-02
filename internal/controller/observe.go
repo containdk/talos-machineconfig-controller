@@ -173,6 +173,15 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	if o.TalosVersion, err = tcl.Version(ctx, addr); err != nil {
 		notes = append(notes, fmt.Sprintf("version: %v", err))
 	}
+	// The classifier compares two configurations and calls an installer tag
+	// change an Upgrade. A node that already runs that version needs none.
+	if want, err := r.Version(desired); err == nil && want != "" && want == o.TalosVersion {
+		for i := range o.Changes {
+			if o.Changes[i].Class == string(diff.Upgrade) {
+				o.Changes[i].Class = string(diff.Ignored)
+			}
+		}
+	}
 	if h, err := tcl.Health(ctx, addr); err != nil {
 		notes = append(notes, fmt.Sprintf("health: %v", err))
 	} else {

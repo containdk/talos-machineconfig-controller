@@ -1,6 +1,9 @@
 package diff
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // table maps a path prefix to its class. The longest matching prefix wins and
 // any path without a match is Reboot. Keys are v1alpha1 dotted paths, or a
@@ -141,9 +144,59 @@ func classify(kind, path string) Class {
 	return Reboot
 }
 
+// installerImages are the paths of the installer image, by document kind.
+// tuppr and this controller read the Talos version from its tag.
+var installerImages = map[string]string{
+	v1alpha1Kind:              "machine.install.image",
+	"UnattendedInstallConfig": "installer.image",
+}
+
+// versionTag matches the leading vX.Y.Z of an image tag, as
+// machineconfig.TalosVersion reads it.
+var versionTag = regexp.MustCompile(`:v(\d+\.\d+\.\d+)`)
+
+// classifyValue is classify for a path whose class depends on its values: an
+// installer image whose tag names another Talos version is Upgrade. The same
+// version with another repository or suffix stays Ignored.
+func classifyValue(kind, path string, want, have any) Class {
+	class := classify(kind, path)
+	if installerImages[kind] != path {
+		return class
+	}
+	w, h := imageVersion(valueAt(want, path)), imageVersion(valueAt(have, path))
+	if w != "" && w != h {
+		return Upgrade
+	}
+	return class
+}
+
+func imageVersion(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	m := versionTag.FindStringSubmatch(s)
+	if m == nil {
+		return ""
+	}
+	return "v" + m[1]
+}
+
+// valueAt returns the value at a dotted path in a tree, or nil.
+func valueAt(tree any, path string) any {
+	for key := range strings.SplitSeq(path, ".") {
+		m, ok := tree.(map[string]any)
+		if !ok {
+			return nil
+		}
+		tree = m[key]
+	}
+	return tree
+}
+
 // worst returns the more disruptive of two classes.
 func worst(a, b Class) Class {
-	rank := map[Class]int{Ignored: 0, Live: 1, Reboot: 2}
+	rank := map[Class]int{Ignored: 0, Live: 1, Reboot: 2, Upgrade: 3}
 	if rank[b] > rank[a] {
 		return b
 	}

@@ -116,13 +116,15 @@ The phases of a node in a rollout:
 | `Committing` | The same bytes are applied in `no-reboot` mode, which persists them and cancels the try timer. | Both slots match. |
 | `Draining` | Cordon, then evict through the Eviction API, then wait for volumes to detach. | The drain is done and every reboot gate passes again. |
 | `Staging` | The configuration is applied in `staged` mode. | The persisted slot matches. Only then is the boot ID recorded and the reboot issued. |
+| `Upgrading` | Experimental, under `talosUpgrade: Controller` only. `LifecycleService.Upgrade` installs the new Talos version into the inactive boot slot. | The installer exited zero and every reboot gate passes again. Then the boot ID is recorded and the reboot issued. A non-zero exit fails the node. |
 | `Rebooting` | Waits for the node to come back with a new boot ID. | The boot ID changed. |
-| `Recovering` | Waits for Talos to be healthy and the kubelet Ready, running the staged configuration. | The active slot matches and the node is healthy. |
+| `Recovering` | Waits for Talos to be healthy and the kubelet Ready, running the staged configuration. After an upgrade, running the new Talos version instead. | The active slot matches and the node is healthy. After an upgrade the node goes back to `Preflight`, still cordoned, and its configuration takes the live or disruptive path. A node that booted its old version fails. |
 | `Completed` | Uncordons the node if the controller cordoned it. | The node is schedulable again. |
 
 The live path is `Pending`, `Preflight`, `Applying`, `Verifying`, `Committing`, `Completed`.
 The disruptive path is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `Staging`, `Rebooting`, `Recovering`, `Verifying`, `Completed`.
-Only the disruptive path cordons, drains or reboots.
+The upgrade path, experimental, is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `Upgrading`, `Rebooting`, `Recovering`, then `Preflight` again and the live or disruptive path for the configuration.
+Only the disruptive and upgrade paths cordon, drain or reboot.
 A node whose Talos API does not answer is `AwaitingNode`; it is skipped and does not count against the budget.
 A node that is already in sync in both slots is `InSync` and takes no part.
 

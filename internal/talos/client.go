@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/siderolabs/talos/pkg/machinery/api/common"
 	machineapi "github.com/siderolabs/talos/pkg/machinery/api/machine"
 	talosclient "github.com/siderolabs/talos/pkg/machinery/client"
 	clientconfig "github.com/siderolabs/talos/pkg/machinery/client/config"
@@ -334,6 +336,99 @@ func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 
 	return strings.TrimSpace(line)
+}
+
+// systemContainerd is where talosctl upgrade pulls the installer by default
+// (--namespace system), and where LifecycleService.Upgrade looks for it: the
+// upgrade does not pull, it fails when the image is missing.
+var systemContainerd = &common.ContainerdInstance{
+	Driver:    common.ContainerDriver_CRI,
+	Namespace: common.ContainerdNamespace_NS_SYSTEM,
+}
+
+// PullImage pulls the image with ImageService.Pull and waits for the stream
+// to report the pulled name.
+func (c *client) PullImage(ctx context.Context, node, image string) error {
+	return c.call(ctx, node, "pull image", func(ctx context.Context, tc *talosclient.Client) error {
+		stream, err := tc.ImageClient.Pull(ctx, &machineapi.ImageServicePullRequest{
+			Containerd: systemContainerd,
+			ImageRef:   image,
+		})
+		if err != nil {
+			return err
+		}
+
+		return pullResult(stream.Recv)
+	})
+}
+
+// pullResult reads a pull stream until it names the pulled image.
+func pullResult(recv func() (*machineapi.ImageServicePullResponse, error)) error {
+	for {
+		resp, err := recv()
+		if errors.Is(err, io.EOF) {
+			return errors.New("pull stream ended without the pulled image name")
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if resp.GetName() != "" {
+			return nil
+		}
+	}
+}
+
+// Upgrade runs LifecycleService.Upgrade as talosctl upgrade does in Talos
+// 1.14, without its reboot.
+func (c *client) Upgrade(ctx context.Context, node, image string) error {
+	return c.call(ctx, node, "upgrade", func(ctx context.Context, tc *talosclient.Client) error {
+		stream, err := tc.LifecycleClient.Upgrade(ctx, &machineapi.LifecycleServiceUpgradeRequest{
+			Containerd: systemContainerd,
+			Source:     &machineapi.InstallArtifactsSource{ImageName: image},
+		})
+		if err != nil {
+			return err
+		}
+
+		return upgradeResult(stream.Recv)
+	})
+}
+
+// upgradeResult reads an upgrade stream to its exit code. The stream carries
+// progress messages and ends with the installer's exit code; Talos reports a
+// non-zero code in the stream, not as an error, so it becomes ErrUpgradeFailed
+// here. A stream that ends without one is a transport failure: the install
+// may or may not have run, and the inactive slot is safe to install again.
+func upgradeResult(recv func() (*machineapi.LifecycleServiceUpgradeResponse, error)) error {
+	var last string
+
+	for {
+		resp, err := recv()
+		if errors.Is(err, io.EOF) {
+			return errors.New("upgrade stream ended without an exit code")
+		}
+
+		if err != nil {
+			return err
+		}
+
+		progress := resp.GetProgress()
+		if msg := progress.GetMessage(); msg != "" {
+			last = msg
+		}
+
+		if _, ok := progress.GetResponse().(*machineapi.LifecycleServiceInstallProgress_ExitCode); !ok {
+			continue
+		}
+
+		if code := progress.GetExitCode(); code != 0 {
+			return &upgradeError{code: code, last: sanitize(firstLine(last))}
+		}
+
+		return nil
+	}
 }
 
 // Reboot requests a default-mode reboot. Talos answers before it goes down.

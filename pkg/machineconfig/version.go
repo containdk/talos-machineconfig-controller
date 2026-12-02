@@ -15,19 +15,29 @@ var (
 )
 
 // TalosVersion returns the Talos version a resolved configuration was composed
-// for, read from the tag of its installer image: machine.install.image in the
-// v1alpha1 document, else installer.image of an UnattendedInstallConfig
-// document. It returns "" when neither names a version. The version is the
-// leading vX.Y.Z of the tag, so a site build suffix such as v1.13.5-1 gives
-// v1.13.5.
+// for, read from the tag of its installer image, see InstallerImage. It
+// returns "" when the image names no version. The version is the leading
+// vX.Y.Z of the tag, so a site build suffix such as v1.13.5-1 gives v1.13.5.
 func TalosVersion(resolved []byte) (string, error) {
+	image, err := InstallerImage(resolved)
+	if err != nil {
+		return "", err
+	}
+	return versionOf(image), nil
+}
+
+// InstallerImage returns the installer image a resolved configuration names:
+// machine.install.image in the v1alpha1 document when its tag names a
+// version, else installer.image of an UnattendedInstallConfig document. It
+// returns "" when neither names a versioned image.
+func InstallerImage(resolved []byte) (string, error) {
 	cfg, err := configloader.NewFromBytes(resolved)
 	if err != nil {
 		return "", errLoad
 	}
 	if m := cfg.Machine(); m != nil && m.Install() != nil {
-		if v := versionOf(m.Install().Image()); v != "" {
-			return v, nil
+		if image := m.Install().Image(); versionOf(image) != "" {
+			return image, nil
 		}
 	}
 	docs, err := decodeDocs(resolved)
@@ -38,8 +48,8 @@ func TalosVersion(resolved []byte) (string, error) {
 		if scalarAt(doc, "kind") != "UnattendedInstallConfig" {
 			continue
 		}
-		if v := versionOf(scalarAt(doc, "installer", "image")); v != "" {
-			return v, nil
+		if image := scalarAt(doc, "installer", "image"); versionOf(image) != "" {
+			return image, nil
 		}
 	}
 	return "", nil
