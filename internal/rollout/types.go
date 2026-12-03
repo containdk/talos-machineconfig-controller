@@ -27,7 +27,7 @@ type DesiredNode struct {
 	Installer string
 	// Kubernetes lists the Kubernetes components whose image the
 	// configuration names, with the version of each image tag. A node that
-	// runs another version is held, see kubernetesHold.
+	// runs another version is held or upgraded, see kubernetesPlan.
 	Kubernetes []ComponentVersion
 }
 
@@ -70,6 +70,9 @@ type Observation struct {
 	Address string
 
 	// InSync is true when the active configuration equals the desired one.
+	// In a step of a Kubernetes upgrade, the desired one is the step's
+	// intermediate configuration, see StepComponents; so for
+	// PersistedInSync, NeedsReboot and Changes.
 	InSync bool
 	// PersistedInSync is true when the persisted configuration, the one the node
 	// boots with, equals the desired one. During a try the active one matches
@@ -128,6 +131,10 @@ type Observation struct {
 	// ActiveKubernetes lists the Kubernetes components whose image the
 	// node's active configuration names, with the version of each tag.
 	ActiveKubernetes []ComponentVersion
+	// StepError says why the intermediate configuration of the rollout's
+	// Kubernetes step could not be built for the node, without
+	// configuration content. InSync and PersistedInSync are then false.
+	StepError string
 }
 
 // ClusterObservation is what the controller saw of the cluster as a whole.

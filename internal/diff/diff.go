@@ -24,6 +24,11 @@ const (
 	// whether a node needs the upgrade depends on the version it runs, which
 	// the comparison of two configurations cannot know.
 	Upgrade Class = "Upgrade"
+	// KubernetesVersion is a Kubernetes component image whose tag names
+	// another version. Talos would apply it live, restarting the component
+	// on the new version, so the rollout orders and approves it instead of
+	// applying it as a Live change. It ranks above Live and below Reboot.
+	KubernetesVersion Class = "KubernetesVersion"
 )
 
 // Change is one differing path. Path never includes a value.

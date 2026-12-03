@@ -12,8 +12,9 @@ It applies the machine configuration committed to Git to the nodes of:
 - every other Talos cluster it has a `TalosCluster` for.
 
 It applies configuration and nothing else.
-It does not compose configuration, provision or remove nodes, upgrade Kubernetes, or generate secrets.
-It upgrades Talos under `talosUpgrade: Controller`, and leaves that to another tool under `External`.
+It does not compose configuration, provision or remove nodes, or generate secrets.
+It upgrades Talos under `spec.rollout.talosUpgrade: Controller`, and leaves that to another tool under `External`.
+It upgrades the Kubernetes components only under `spec.rollout.kubernetesUpgrade: Controller`, from the versions Git names.
 
 ## 2. Inputs
 
@@ -110,8 +111,8 @@ The phases of a node in a rollout:
 | Phase | What happens | Leaves when |
 | :--- | :--- | :--- |
 | `Pending` | Waits for its turn and for the cooldown after the previous node. | It is the next node in order. |
-| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`, an unsupported Kubernetes version with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
-| `AwaitingApproval` | The change needs a reboot and the rollout digest is not approved. | `spec.rollout.approvedReboot.digest` names the digest. |
+| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. Under `kubernetesUpgrade: Controller`, a revision that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade`, and a Kubernetes version more than one minor release ahead with `KubernetesVersionSkip`. An unsupported Kubernetes version pauses with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
+| `AwaitingApproval` | The change needs a reboot, or moves a Kubernetes component to another version, and the rollout digest is not approved. | `spec.rollout.approvedReboot.digest` names the digest. |
 | `Applying` | The configuration is active in `try` mode, with a timeout that covers verification. | The active slot matches. |
 | `Verifying` | Talos health, node readiness, the API server on a control plane, etcd health and the CEL checks hold for the stabilisation period. | The period passed. A node that reverted its try fails here. |
 | `Committing` | The same bytes are applied in `no-reboot` mode, which persists them and cancels the try timer. | Both slots match. |
@@ -134,6 +135,25 @@ A node that is already in sync in both slots is `InSync` and takes no part.
 The health gate runs after every node, disruptive or not, and has to hold for the stabilisation period before the node commits or completes.
 After a node completes, the next one waits for `spec.rollout.cooldown`.
 On a failed health check, a blocked drain, a rejected dry run or a node that does not return, the rollout pauses and waits for an operator.
+
+### 6.1. Kubernetes upgrades
+
+Under `spec.rollout.kubernetesUpgrade: Controller`, a rollout whose configuration names a newer Kubernetes version than a node runs is a Kubernetes upgrade, [decisions.md][decisions] entry 31.
+It runs in steps, recorded in `status.rollout.kubernetesStep`, in the order the [version skew policy][skew] allows:
+
+1. `APIServer`: `kube-apiserver` on each control plane.
+1. `ControllerManagerScheduler`: `kube-controller-manager` and `kube-scheduler` on each control plane.
+1. `Kubelet`: the kubelet on each control plane, then on each worker.
+1. `Configuration`: the rest of the configuration, as in any rollout.
+
+Every node passes through every step, one node at a time; a node the step changes nothing on passes at once.
+In a step, a node is sent and compared with an intermediate configuration, built in `internal/kubeupgrade`: its active configuration with the images of the step's components, and of the steps before it, set to those the desired configuration names.
+Since only images change, each step takes the live path, `Preflight`, `Applying`, `Verifying`, `Committing`, `Completed`, with no drain or reboot.
+It needs the rollout's approval all the same, and the disruption lease.
+`Verifying` also waits for the API server or the kubelet to report the new version.
+Before a step moves a client past the API servers, every control plane has to report an API server at least as new.
+A step whose last node completes moves the rollout to the next step any node needs, and sends every node back to `Pending`.
+A node that needs an earlier step than the rollout is in, such as a control plane installed late, sends the rollout back to that step.
 
 ## 7. Pinned snapshots
 
@@ -165,3 +185,4 @@ Two `MachineConfigSet` objects must not target the same cluster; the second is r
 [decisions]: decisions.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md
+[skew]: https://kubernetes.io/releases/version-skew-policy/

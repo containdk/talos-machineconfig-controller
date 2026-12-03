@@ -100,8 +100,9 @@ spec:
                 description: RolloutPolicy controls how changes reach nodes.
                 properties:
                   approvedReboot:
-                    description: ApprovedReboot approves the disruptive part of one
-                      rollout, by digest.
+                    description: |-
+                      ApprovedReboot approves the disruptive part of one rollout, by digest:
+                      its reboots, Talos upgrades and Kubernetes upgrades.
                     properties:
                       digest:
                         description: Digest is the rollout digest reported in the
@@ -225,6 +226,16 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: set
+                  kubernetesUpgrade:
+                    default: External
+                    description: |-
+                      KubernetesUpgrade says whether this controller upgrades the Kubernetes
+                      components on a node whose configuration names a newer version than it
+                      runs.
+                    enum:
+                    - External
+                    - Controller
+                    type: string
                   rebootPolicy:
                     default: Manual
                     description: RebootPolicy says whether the controller may reboot
@@ -381,7 +392,8 @@ spec:
                           the node, with its class. It never holds a value.
                         properties:
                           class:
-                            description: Class is Live, Reboot or Ignored.
+                            description: Class is Live, Reboot, Ignored, Upgrade or
+                              KubernetesVersion.
                             type: string
                           path:
                             maxLength: 256
@@ -572,6 +584,16 @@ spec:
                     description: |-
                       Digest identifies the rollout: sha256 over the sorted node names and the
                       digests of their resolved configurations. Approvals name this value.
+                    type: string
+                  kubernetesStep:
+                    description: |-
+                      KubernetesStep is the step of the Kubernetes upgrade this rollout is
+                      in. Empty for a rollout that upgrades no Kubernetes component.
+                    enum:
+                    - APIServer
+                    - ControllerManagerScheduler
+                    - Kubelet
+                    - Configuration
                     type: string
                   message:
                     type: string

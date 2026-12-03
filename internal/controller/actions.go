@@ -290,11 +290,28 @@ func (a *actionRun) try(ctx context.Context, node string, timeout time.Duration)
 	return nil
 }
 
-// target is the node's resolved configuration and the address to send it to.
+// target is the configuration to send the node and the address to send it
+// to: the resolved one, or in a Kubernetes upgrade step the step's
+// intermediate configuration built in this reconcile.
 func (a *actionRun) target(node string) ([]byte, string, error) {
 	cfg, ok := a.ds.Resolved[node]
 	if !ok {
 		return nil, "", fmt.Errorf("node %s is not in the desired state", node)
+	}
+	step := v1alpha1.KubernetesStep("")
+	if ro := a.set.Status.Rollout; ro != nil && ro.Phase != v1alpha1.RolloutCompleted {
+		step = ro.KubernetesStep
+	}
+	if step != a.obs.Step {
+		// Decide moved to another step after the nodes were observed
+		// against this one. Sending either configuration would apply
+		// something no decision checked.
+		return nil, "", fmt.Errorf("the rollout moved from Kubernetes step %q to %q since node %s was observed", a.obs.Step, step, node)
+	}
+	if len(rollout.StepComponents(step)) > 0 {
+		if cfg, ok = a.obs.Targets[node]; !ok {
+			return nil, "", fmt.Errorf("no intermediate configuration of the %s step was built for node %s", step, node)
+		}
 	}
 	addr, err := a.address(node)
 	if err != nil {

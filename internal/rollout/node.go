@@ -91,8 +91,24 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	if !ok {
 		return d.waitPreflight(n, "waiting for the Talos API to answer")
 	}
+	if obs.StepError != "" && d.kubeStep() != "" {
+		return d.pause(n, ReasonIntermediateConfig, fmt.Sprintf("the intermediate configuration of the %s step cannot be built: %s", d.kubeStep(), obs.StepError))
+	}
 	d.updateDiff(n, obs)
 	if obs.InSync && obs.PersistedInSync {
+		if d.st.Rollout.KubernetesStep != "" && n.Try == nil {
+			// A step of a Kubernetes upgrade, or the configuration after
+			// one, with nothing to change on this node. Every node passes
+			// through every step, and a node the step leaves alone needs no
+			// stabilisation period.
+			if d.kubeStep() != "" {
+				d.setPhase(n, v1alpha1.NodeInSync)
+				d.setMessage(n, "")
+			} else {
+				d.markInSync(n)
+			}
+			return true
+		}
 		// Applied by someone else, such as an operator rebooting a single
 		// control plane by hand. It is verified like any other node.
 		d.toVerifying(n)
@@ -129,9 +145,12 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 			return d.pause(n, ReasonUnsupportedKubernetes, why)
 		}
 	}
-	k8sMsg, downgrade := d.kubernetesHold(n, obs)
-	if downgrade {
-		return d.pause(n, ReasonKubernetesDowngrade, k8sMsg)
+	kp := d.kubernetesPlan(n, obs)
+	if len(kp.downgrades) > 0 {
+		return d.pause(n, ReasonKubernetesDowngrade, kp.downgradeMessage())
+	}
+	if d.upgradesBoth() {
+		return d.pause(n, ReasonKubernetesWithTalos, msgUpgradesBoth)
 	}
 	if plan == versionUpgrade {
 		// A Kubernetes version that waits for its own upgrade does not stop
@@ -139,8 +158,21 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 		// is applied.
 		return d.upgradePreflight(n, obs)
 	}
-	if k8sMsg != "" {
-		return d.waitPreflight(n, k8sMsg)
+	if len(kp.skips) > 0 {
+		return d.pause(n, ReasonKubernetesVersionSkip, kp.skipMessage())
+	}
+	if kp.first < stepIndex(d.st.Rollout.KubernetesStep) {
+		// The node needs an earlier step than the rollout is in: a node that
+		// joined late, or a rollout that started without one. Every node
+		// goes through that step again before anything moves past it.
+		d.replan = kubernetesSteps[kp.first]
+		return false
+	}
+	if d.kubeStep() != "" {
+		return d.kubernetesPreflight(n, obs, kp)
+	}
+	if len(kp.waits) > 0 {
+		return d.waitPreflight(n, kp.waitMessage())
 	}
 	if done := d.dryRun(n); !done {
 		return false
@@ -300,63 +332,6 @@ func (d *decider) versionPlan(n *v1alpha1.NodeStatus, obs Observation) (versionP
 	return versionUpgrade, fmt.Sprintf("upgrade Talos from %s to %s", have, want)
 }
 
-// kubernetesHold returns why the node must not take its configuration while
-// a Kubernetes component runs another version than the configuration names,
-// or "". downgrade is true when the configuration names an older version.
-//
-// tuppr's KubernetesUpgrade rewrites the images on the nodes outside Git, so
-// a newer version in Git waits for that upgrade, and an older one would
-// downgrade the component as a live change.
-//
-// An unknown version holds nothing, as for Talos. The Kubernetes API that
-// reports it also lists tuppr's upgrades, and a failed listing holds the
-// cluster, so a version is unknown without a hold only for a node that has
-// not registered or a control plane without a kube-apiserver pod.
-//
-// A configuration that names no image runs Talos's default for the node's
-// Talos release, which nothing here can know. That holds nothing, unless the
-// node's active configuration names a version, as upgrade-k8s writes one:
-// dropping it would replace the upgraded image with the default, so it
-// counts as a downgrade. An image without a version tag is treated the same.
-func (d *decider) kubernetesHold(n *v1alpha1.NodeStatus, obs Observation) (msg string, downgrade bool) {
-	var waits, downgrades []string
-	desired := d.desiredNode(n.Name).Kubernetes
-	for _, active := range obs.ActiveKubernetes {
-		named := slices.ContainsFunc(desired, func(cv ComponentVersion) bool { return cv.Component == active.Component })
-		if !named && active.Version != "" {
-			downgrades = append(downgrades, fmt.Sprintf("the configuration names no %s version and the node's active configuration names %s", active.Component, active.Version))
-		}
-	}
-	for _, cv := range desired {
-		// talosctl upgrade-k8s moves the three control-plane components to
-		// one version, and the API server is the one Kubernetes reports.
-		running, what := obs.APIServerVersion, "the API server runs"
-		if cv.Component == ComponentKubelet {
-			running, what = obs.KubeletVersion, "the kubelet runs"
-		}
-		if cv.Version == "" || running == "" || cv.Version == running {
-			continue
-		}
-		cmp, ok := compareVersions(cv.Version, running)
-		switch {
-		case !ok:
-			// Versions that cannot be ordered may be a downgrade.
-			downgrades = append(downgrades, fmt.Sprintf("the configuration names %s %s and %s %s, which cannot be ordered", cv.Component, cv.Version, what, running))
-		case cmp < 0:
-			downgrades = append(downgrades, fmt.Sprintf("the configuration names %s %s and %s %s", cv.Component, cv.Version, what, running))
-		default:
-			waits = append(waits, fmt.Sprintf("%s %s and %s %s", cv.Component, cv.Version, what, running))
-		}
-	}
-	if len(downgrades) > 0 {
-		return strings.Join(downgrades, "; ") + "; applying it could downgrade Kubernetes, name the node's version or a newer one in Git", true
-	}
-	if len(waits) > 0 {
-		return "the configuration names " + strings.Join(waits, "; ") + "; waiting for the Kubernetes upgrade", false
-	}
-	return "", false
-}
-
 // desiredNode returns the node's desired state, or the zero value.
 func (d *decider) desiredNode(name string) DesiredNode {
 	for _, dn := range d.in.Desired.Nodes {
@@ -480,7 +455,6 @@ func (d *decider) committing(n *v1alpha1.NodeStatus) bool {
 	obs, ok := d.reachable(n)
 	switch {
 	case ok && obs.InSync && obs.PersistedInSync:
-		n.AppliedDigest = n.DesiredDigest
 		return d.complete(n)
 	case ok && !obs.InSync:
 		return d.fail(n, "node reverted the tried configuration before it was committed; the try timer expired or the node rebooted")
@@ -785,7 +759,6 @@ func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 		}
 		return d.toCommitting(n)
 	}
-	n.AppliedDigest = n.DesiredDigest
 	return d.complete(n)
 }
 
@@ -805,13 +778,22 @@ func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) 
 		return "etcd member not healthy"
 	case isControlPlane(n, obs) && !obs.APIServerReady:
 		return "kube-apiserver not ready on the node"
+	case d.kubeStep() != "":
+		return d.stepLag(n, obs)
 	}
 	return ""
 }
 
 func (d *decider) complete(n *v1alpha1.NodeStatus) bool {
 	d.setPhase(n, v1alpha1.NodeCompleted)
-	n.AppliedDigest = n.DesiredDigest
+	msg := fmt.Sprintf("node %s runs the configuration of revision %s", n.Name, d.st.Rollout.Revision)
+	if d.kubeStep() != "" {
+		// An intermediate configuration is not the revision's, so the
+		// applied digest stays what it was.
+		msg = fmt.Sprintf("node %s runs %s", n.Name, d.stepTarget(n))
+	} else {
+		n.AppliedDigest = n.DesiredDigest
+	}
 	n.RebootRequired = false
 	n.RebootPaths = nil
 	n.Changes = nil
@@ -822,7 +804,7 @@ func (d *decider) complete(n *v1alpha1.NodeStatus) bool {
 	n.Try = nil
 	n.Upgrade = nil
 	n.Message = ""
-	d.event(false, ReasonNodeCompleted, fmt.Sprintf("node %s runs the configuration of revision %s", n.Name, d.st.Rollout.Revision))
+	d.event(false, ReasonNodeCompleted, msg)
 	if n.CordonedByController {
 		// CordonedByController stays true until an observation shows the node
 		// schedulable, so a failed uncordon is retried and never forgotten.
@@ -855,13 +837,21 @@ func (d *decider) awaitApproval(n *v1alpha1.NodeStatus) bool {
 	// run the dry run again every decision, each time flipping the node back
 	// to Preflight and raising this event anew.
 	last := n.LastAction
+	kube := d.kubeStep() != ""
 	if d.setPhase(n, v1alpha1.NodeAwaitingApproval) {
+		to := "reboot node " + n.Name
+		if kube {
+			to = "upgrade Kubernetes, starting with " + d.stepTarget(n) + " on node " + n.Name
+		}
 		d.event(false, ReasonApprovalRequired, fmt.Sprintf(
-			"approve rollout digest %s in spec.rollout.approvedReboot.digest to reboot node %s", digest, n.Name))
+			"approve rollout digest %s in spec.rollout.approvedReboot.digest to %s", digest, to))
 	}
 	n.LastAction = last
 	what := "the change needs a reboot"
-	if u := n.Upgrade; u != nil && !u.Done {
+	switch u := n.Upgrade; {
+	case kube:
+		what = fmt.Sprintf("the Kubernetes upgrade to %s needs an approval", d.stepTarget(n))
+	case u != nil && !u.Done:
 		what = fmt.Sprintf("the Talos upgrade from %s to %s needs a reboot", u.From, u.To)
 	}
 	d.setMessage(n, what+"; approve rollout digest "+digest)

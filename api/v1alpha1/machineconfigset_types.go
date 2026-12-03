@@ -55,6 +55,42 @@ const (
 	TalosUpgradeController TalosUpgradePolicy = "Controller"
 )
 
+// KubernetesUpgradePolicy says who upgrades the Kubernetes components when
+// their images in Git name another version than a node runs.
+// +kubebuilder:validation:Enum=External;Controller
+type KubernetesUpgradePolicy string
+
+const (
+	// KubernetesUpgradeExternal leaves the upgrade to another tool, such as
+	// tuppr. A node whose configuration names a newer version waits in
+	// Preflight until it has been upgraded.
+	KubernetesUpgradeExternal KubernetesUpgradePolicy = "External"
+	// KubernetesUpgradeController upgrades the components itself, one
+	// component and one node at a time in the order the Kubernetes version
+	// skew policy allows, once the rollout digest is approved.
+	KubernetesUpgradeController KubernetesUpgradePolicy = "Controller"
+)
+
+// KubernetesStep is the step of a Kubernetes upgrade a rollout is in. Each
+// step moves the components it names, and those of the steps before it, to
+// the version in Git on every node in turn.
+// +kubebuilder:validation:Enum=APIServer;ControllerManagerScheduler;Kubelet;Configuration
+type KubernetesStep string
+
+const (
+	// KubernetesStepAPIServer moves kube-apiserver on each control plane.
+	KubernetesStepAPIServer KubernetesStep = "APIServer"
+	// KubernetesStepControllerManagerScheduler moves kube-controller-manager
+	// and kube-scheduler on each control plane.
+	KubernetesStepControllerManagerScheduler KubernetesStep = "ControllerManagerScheduler"
+	// KubernetesStepKubelet moves the kubelet on each control plane, then on
+	// each worker.
+	KubernetesStepKubelet KubernetesStep = "Kubelet"
+	// KubernetesStepConfiguration applies the rest of the configuration
+	// after the upgrade, as any rollout does.
+	KubernetesStepConfiguration KubernetesStep = "Configuration"
+)
+
 // SourceReference points at a Flux source.
 type SourceReference struct {
 	// +kubebuilder:validation:Enum=GitRepository
@@ -134,7 +170,15 @@ type RolloutPolicy struct {
 	// +optional
 	TalosUpgrade TalosUpgradePolicy `json:"talosUpgrade,omitempty"`
 
-	// ApprovedReboot approves the disruptive part of one rollout, by digest.
+	// KubernetesUpgrade says whether this controller upgrades the Kubernetes
+	// components on a node whose configuration names a newer version than it
+	// runs.
+	// +kubebuilder:default=External
+	// +optional
+	KubernetesUpgrade KubernetesUpgradePolicy `json:"kubernetesUpgrade,omitempty"`
+
+	// ApprovedReboot approves the disruptive part of one rollout, by digest:
+	// its reboots, Talos upgrades and Kubernetes upgrades.
 	// +optional
 	ApprovedReboot *RebootApproval `json:"approvedReboot,omitempty"`
 
@@ -267,6 +311,11 @@ type RolloutStatus struct {
 	// +optional
 	RequiresReboot bool `json:"requiresReboot,omitempty"`
 
+	// KubernetesStep is the step of the Kubernetes upgrade this rollout is
+	// in. Empty for a rollout that upgrades no Kubernetes component.
+	// +optional
+	KubernetesStep KubernetesStep `json:"kubernetesStep,omitempty"`
+
 	// +optional
 	CurrentNode string `json:"currentNode,omitempty"`
 
@@ -284,7 +333,7 @@ type RolloutStatus struct {
 type ConfigChange struct {
 	// +kubebuilder:validation:MaxLength=256
 	Path string `json:"path"`
-	// Class is Live, Reboot or Ignored.
+	// Class is Live, Reboot, Ignored, Upgrade or KubernetesVersion.
 	Class string `json:"class"`
 }
 
