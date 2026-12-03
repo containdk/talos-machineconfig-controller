@@ -445,6 +445,7 @@ A rollout pinned before a Kubernetes upgrade that pauses after it cannot take th
 **Status.**
 A spike behind `spec.rollout.talosUpgrade: Controller`, default `External`.
 Entry 24 makes it the supported upgrade path.
+Entries 35 and 36 move the pull and the install out of the reconcile.
 
 **Context.**
 Entry 20 leaves Talos upgrades to tuppr.
@@ -825,6 +826,52 @@ The fix for a configuration the controller refuses is a new revision, as for any
 A rollout with a node mid-change still finishes or is resumed before a newer revision starts, and its message names the node and why.
 A paused rollout costs one fetch and one resolution of the newer revision per reconcile.
 A rollout waiting in `AwaitingApproval` is not replaced; a newer revision there still waits.
+
+## 35. Installer pulls and installs run outside the reconcile
+
+**Context.**
+Entry 23 left the installer pull and the install inside the reconcile, for up to 10 and 15 minutes.
+That held the set's reconcile, and with one worker every other set's too, and the disruption lease of 15 minutes could run out under a drained node while its install ran.
+Status showed nothing of the call until it returned.
+
+**Decision.**
+A runner owned by the manager runs the pull and the install, at most one per set, node and action.
+Each runs under the intent `Decide` persisted for it: the issue time and attempt of `lastAction` for an install, and of `upgrade.pullIssuedAt` and `upgrade.pullAttempts` for a pull.
+The reconcile persists status, hands the call to the runner and returns.
+When the call returns, the runner queues a reconcile of the set, which writes the result into status before `Decide` reads it, and only against the intent the call ran for.
+A result under an intent status does not show is kept, since the status may come from a cache that has not seen the intent yet, and the next call in that slot replaces it.
+`Decide` gets the running calls as `InFlight`, and neither issues one again nor times it out while it is listed; the call's own timeout bounds it.
+`status.nodes[].operation` shows the running call, when it started and the last progress Talos streamed: the bytes pulled, and the installer's progress lines with quoted spans removed, as entry 12 does for errors.
+The runner needs leader election like the reconciler, so the manager stops it with the reconcilers, and stopping it cancels every call and waits for each to return.
+On the loss of leadership the manager stops at once and the process exits, which ends the calls as well.
+The old leader gives up when it cannot renew the election lease within the renew deadline, 10 seconds by default, and another replica can take that lease only once it expires, 15 seconds after the last renewal, so the old leader's calls end before the new leader starts any.
+A deleted set's calls are cancelled.
+The drain and the wait for a reboot stay in the reconcile: each drain step is one round of evictions, and the wait is an observation, so neither holds a reconcile.
+
+**Consequences.**
+Reconciles return within seconds during an upgrade, and the other sets on the controller go on.
+A restart or a change of leader loses the running call and its result; the new controller sees an unacknowledged intent and repeats the call, which is safe for a pull and for an install into the inactive slot, entry 23.
+The reboot keeps the re-issue rules of entry 12 and never runs in the runner.
+Pulls for several nodes now run at the same time instead of one after another.
+
+## 36. The lease is renewed while an install runs, and an interrupted install is repeated
+
+**Context.**
+With the calls out of the reconcile, the reconcile still renews the disruption lease, but a reconcile that keeps failing, for example on an unreachable Kubernetes API, renews nothing while the install runs on a drained node.
+The install timeout counted from the start of `Upgrading`, so an install that ran past the reboot timeout and was then interrupted by a restart failed the node instead of being repeated.
+Talos refuses an install while another one runs, and an install from before a restart may still run on the node.
+
+**Decision.**
+Each call in the runner renews the set's disruption lease every third of the lease duration while it runs.
+The heartbeat only renews a lease the set holds; it never takes one.
+Renewals in one process are serialised, so a heartbeat and a reconcile do not fail each other's update.
+The reboot timeout of `Upgrading` fails the node only while no attempt can be made, when the node does not answer or the retry delay has not passed; otherwise an unacknowledged install is issued again, at most three times.
+An install that Talos refuses because another one is in progress waits and asks again within its own timeout, instead of spending an attempt.
+
+**Consequences.**
+No other set can take the lease while a pull or an install runs, however long it takes within the call timeouts.
+A node whose install keeps being interrupted fails after three attempts, as one with transport failures does.
+That Talos keeps installing after the client that started the install disconnects is not verified; if it does not, the repeated install runs from the start.
 
 [architecture]: architecture.md
 [contain]: contain.md

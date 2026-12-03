@@ -159,6 +159,9 @@ type fakeTalosNode struct {
 	// meta is the node's META partition. Nothing in a test's Kubernetes
 	// state, status included, resets it, as an etcd restore does not.
 	meta map[uint8]string
+	// upgradeBusy refuses that many Upgrade calls as Talos does while an
+	// install runs.
+	upgradeBusy int
 }
 
 // fakeVersion returns the version named by a "talos=vX.Y.Z" word in the
@@ -250,10 +253,19 @@ type fakeTalos struct {
 	closed            int
 	// newErr fails New, as when the cluster's talosconfig cannot be used.
 	newErr error
+	// gates block PullImage or Upgrade, keyed by opPull or opUpgrade, until
+	// the channel is closed or the call's context is done, as a long pull or
+	// install does. The call reports progress while it waits.
+	gates map[string]chan struct{}
+	// waiting counts the calls blocked at a gate right now; cancelled
+	// counts those whose context ended there.
+	waiting   map[string]int
+	cancelled map[string]int
 }
 
 func newFakeTalos() *fakeTalos {
-	return &fakeTalos{nodes: map[string]*fakeTalosNode{}, opErr: map[string]error{}}
+	return &fakeTalos{nodes: map[string]*fakeTalosNode{}, opErr: map[string]error{},
+		gates: map[string]chan struct{}{}, waiting: map[string]int{}, cancelled: map[string]int{}}
 }
 
 func (f *fakeTalos) New(context.Context, []byte, string) (talos.Client, error) {
@@ -287,6 +299,63 @@ func (f *fakeTalos) clearOp(op string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.opErr, op)
+}
+
+// block makes op wait until the returned function is called.
+func (f *fakeTalos) block(op string) (release func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gate := make(chan struct{})
+	f.gates[op] = gate
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.gates[op] == gate {
+			delete(f.gates, op)
+		}
+		close(gate)
+	}
+}
+
+// waitingAt is the number of op calls blocked at its gate.
+func (f *fakeTalos) waitingAt(op string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.waiting[op]
+}
+
+func (f *fakeTalos) cancelledAt(op string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cancelled[op]
+}
+
+// pass waits at op's gate, if there is one, reporting progress meanwhile.
+func (f *fakeTalos) pass(ctx context.Context, op string) error {
+	f.mu.Lock()
+	gate := f.gates[op]
+	if gate != nil {
+		f.waiting[op]++
+	}
+	f.mu.Unlock()
+	if gate == nil {
+		return nil
+	}
+	talos.ReportProgress(ctx, op+" running")
+	defer func() {
+		f.mu.Lock()
+		f.waiting[op]--
+		f.mu.Unlock()
+	}()
+	select {
+	case <-gate:
+		return nil
+	case <-ctx.Done():
+		f.mu.Lock()
+		f.cancelled[op]++
+		f.mu.Unlock()
+		return ctx.Err()
+	}
 }
 
 // revert restores the active slot to the persisted one, as the node does when
@@ -440,7 +509,10 @@ func (c *fakeTalosClient) Reboot(_ context.Context, addr string) error {
 	return nil
 }
 
-func (c *fakeTalosClient) PullImage(_ context.Context, addr, image string) error {
+func (c *fakeTalosClient) PullImage(ctx context.Context, addr, image string) error {
+	if err := c.f.pass(ctx, opPull); err != nil {
+		return err
+	}
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	c.f.record(opPull + " " + addr + " " + image)
@@ -457,13 +529,20 @@ func (c *fakeTalosClient) PullImage(_ context.Context, addr, image string) error
 	return nil
 }
 
-func (c *fakeTalosClient) Upgrade(_ context.Context, addr, image string) error {
+func (c *fakeTalosClient) Upgrade(ctx context.Context, addr, image string) error {
+	if err := c.f.pass(ctx, opUpgrade); err != nil {
+		return err
+	}
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	c.f.record(opUpgrade + " " + addr + " " + image)
 	n, err := c.node(addr)
 	if err != nil {
 		return err
+	}
+	if n.upgradeBusy > 0 {
+		n.upgradeBusy--
+		return &talos.APIError{Node: addr, Op: "upgrade", Code: codes.FailedPrecondition, Message: "another installation/upgrade is already in progress"}
 	}
 	if n.upgradeErr != nil {
 		return n.upgradeErr

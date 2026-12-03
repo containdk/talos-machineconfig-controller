@@ -1,6 +1,7 @@
 package talos
 
 import (
+	"context"
 	"errors"
 	"io"
 	"testing"
@@ -67,7 +68,7 @@ func TestUpgradeResult(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := upgradeResult(tt.recv)
+			err := upgradeResult(tt.recv, func(string) {})
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -93,7 +94,40 @@ func TestPullResult(t *testing.T) {
 	name := &machineapi.ImageServicePullResponse{Response: &machineapi.ImageServicePullResponse_Name{Name: "ghcr.io/siderolabs/installer:v1.14.7"}}
 	progress := &machineapi.ImageServicePullResponse{Response: &machineapi.ImageServicePullResponse_PullProgress{}}
 
-	require.NoError(t, pullResult(stream(io.EOF, progress, name)))
-	assert.ErrorContains(t, pullResult(stream(io.EOF, progress)), "without the pulled image name")
-	assert.ErrorContains(t, pullResult(stream(status.Error(codes.NotFound, "manifest unknown"), progress)), "manifest unknown")
+	none := func(string) {}
+	require.NoError(t, pullResult(stream(io.EOF, progress, name), none))
+	assert.ErrorContains(t, pullResult(stream(io.EOF, progress), none), "without the pulled image name")
+	assert.ErrorContains(t, pullResult(stream(status.Error(codes.NotFound, "manifest unknown"), progress), none), "manifest unknown")
+}
+
+func TestPullResultReportsBytesAcrossLayers(t *testing.T) {
+	layer := func(id string, offset, total int64) *machineapi.ImageServicePullResponse {
+		return &machineapi.ImageServicePullResponse{Response: &machineapi.ImageServicePullResponse_PullProgress{
+			PullProgress: &machineapi.ImageServicePullProgress{LayerId: id, Progress: &machineapi.ImageServicePullLayerProgress{Offset: offset, Total: total}},
+		}}
+	}
+	name := &machineapi.ImageServicePullResponse{Response: &machineapi.ImageServicePullResponse_Name{Name: "installer"}}
+	var got []string
+	require.NoError(t, pullResult(stream(io.EOF, layer("a", 1<<20, 4<<20), layer("b", 0, 2<<20), layer("a", 4<<20, 4<<20), name),
+		func(line string) { got = append(got, line) }))
+	assert.Equal(t, []string{
+		"pulled 1 of 4 MiB in 1 layers",
+		"pulled 1 of 6 MiB in 2 layers",
+		"pulled 4 of 6 MiB in 2 layers",
+	}, got)
+}
+
+func TestUpgradeResultReportsSanitizedProgress(t *testing.T) {
+	var got []string
+	require.NoError(t, upgradeResult(stream(io.EOF, upgradeMessage("writing \"/dev/vda\"\nsecond line"), upgradeMessage("done"), upgradeExit(0)),
+		func(line string) { got = append(got, line) }))
+	assert.Equal(t, []string{`writing "..."`, "done"}, got)
+}
+
+func TestWithProgress(t *testing.T) {
+	var got string
+	ctx := WithProgress(context.Background(), func(line string) { got = line })
+	progressFrom(ctx)("installing")
+	assert.Equal(t, "installing", got)
+	assert.NotPanics(t, func() { progressFrom(context.Background())("ignored") })
 }

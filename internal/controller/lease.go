@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -15,8 +16,8 @@ import (
 )
 
 // DefaultLeaseDuration is how long a disruption lease stays valid without renewal.
-// Every reconcile of the holder renews it, so it only runs out when the holder
-// stops reconciling.
+// Every reconcile of the holder renews it, and so does every installer pull or
+// install it runs, so it only runs out when the holder stops reconciling.
 const DefaultLeaseDuration = 15 * time.Minute
 
 // leaseName is the disruption lease of one Talos cluster.
@@ -24,7 +25,10 @@ func leaseName(cluster string) string { return "talos-disruption-" + cluster }
 
 // leaseManager implements the per-cluster disruption lease. Reads go to the API
 // server directly, because a stale cache could hand the lease to two sets.
+// The reconciles and the heartbeats of running operations share it, and mu
+// keeps their read-then-update renewals from conflicting with each other.
 type leaseManager struct {
+	mu        sync.Mutex
 	client    client.Client
 	reader    client.Reader
 	namespace string
@@ -57,6 +61,8 @@ func (l *leaseManager) expired(lease *coordinationv1.Lease) bool {
 
 // holds reports whether holder holds the lease, and renews it if so.
 func (l *leaseManager) holds(ctx context.Context, cluster, holder string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	lease, err := l.get(ctx, cluster)
 	if err != nil || lease == nil {
 		return false, err
@@ -73,6 +79,8 @@ func (l *leaseManager) holds(ctx context.Context, cluster, holder string) (bool,
 
 // acquire takes the lease if it is free, expired, or already held by holder.
 func (l *leaseManager) acquire(ctx context.Context, cluster, holder string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	lease, err := l.get(ctx, cluster)
 	if err != nil {
 		return err
@@ -99,6 +107,8 @@ func (l *leaseManager) acquire(ctx context.Context, cluster, holder string) erro
 
 // release deletes the lease if holder holds it.
 func (l *leaseManager) release(ctx context.Context, cluster, holder string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	lease, err := l.get(ctx, cluster)
 	if err != nil || lease == nil {
 		return err

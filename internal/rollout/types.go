@@ -206,6 +206,12 @@ type Input struct {
 	// Nodes maps node name to its observation. A node missing here was not observed.
 	Nodes   map[string]Observation
 	Cluster ClusterObservation
+	// InFlight lists, per node, the long Talos operations the controller
+	// still runs for this set, or has finished without recording the result
+	// yet: ActionPullInstaller and ActionUpgrade. Decide neither issues one
+	// again nor times it out while it is listed; the call's own timeout
+	// bounds it.
+	InFlight map[string][]ActionType
 }
 
 // ActionType is a side effect for the controller to execute after persisting status.
