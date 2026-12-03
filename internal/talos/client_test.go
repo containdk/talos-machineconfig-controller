@@ -196,6 +196,7 @@ func TestClientUnreachableNode(t *testing.T) {
 		{name: "EtcdHealthy", call: func(ctx context.Context) error { _, err := c.EtcdHealthy(ctx, addr); return err }},
 		{name: "EtcdForfeitLeadership", call: func(ctx context.Context) error { return c.EtcdForfeitLeadership(ctx, addr) }},
 		{name: "Version", call: func(ctx context.Context) error { _, err := c.Version(ctx, addr); return err }},
+		{name: "MaintenanceMode", call: func(ctx context.Context) error { _, err := c.MaintenanceMode(ctx, addr); return err }},
 	}
 
 	for _, tt := range calls {

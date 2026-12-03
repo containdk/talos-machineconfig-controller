@@ -241,6 +241,9 @@ const (
 	NodeAwaitingNode     NodePhase = "AwaitingNode"
 	// NodeHeld is a node an operator holds out of rollouts.
 	NodeHeld NodePhase = "Held"
+	// NodeMaintenance is a node that runs Talos in maintenance mode, without
+	// a machine configuration. The controller sends it nothing.
+	NodeMaintenance NodePhase = "Maintenance"
 )
 
 // RolloutStatus describes the active or last rollout. A rollout is pinned to one

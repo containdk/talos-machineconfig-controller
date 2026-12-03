@@ -27,6 +27,9 @@ All Secrets live in the controller's namespace, `talos-system`, beside the `Talo
 
 TLS verification against the Talos API is mandatory.
 There is no insecure mode.
+The one exception is the maintenance-mode probe, decision 26 in [decisions.md][decisions].
+After an authenticated read of a node fails, it reads the node's `MachineStatus` over a connection that neither verifies the server nor presents the client certificate, as `talosctl --insecure` does.
+Nothing but that read crosses the connection, and its answer can only stop the controller from acting on the node.
 
 The cluster Secret puts a cluster's Talos PKI in a new place, beside wherever the secrets bundle was kept after installation.
 Give it the same custody, rotation and audit as the cluster's other administrative secrets.
@@ -41,6 +44,7 @@ The management cluster's own Secret holds the PKI of the cluster it sits on, so 
 | Read machine status, boot ID, service health, etcd members | `os:reader` |
 | Dry run, try, or apply configuration in `no-reboot` or `staged` mode | `os:admin` |
 | Reboot | `os:admin` |
+| Ask whether a node is in maintenance mode | None: maintenance mode allows unauthenticated reads |
 
 Talos marks the `MachineConfig` resource type as sensitive, so reading it needs `os:admin`, as `internal/app/resources/access.go` in Talos v1.14.1 shows.
 The active and the persisted configuration are two IDs of that one type, so the persisted slot needs the same role.

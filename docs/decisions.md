@@ -617,7 +617,33 @@ A held node can stay out of sync for as long as the hold lasts, and later revisi
 A rollout does not stay open waiting for a held node, which would hold back every later revision behind the pinned snapshot, section 7 of [architecture.md][architecture].
 A node held while it was cordoned by the controller stays cordoned until it rejoins a rollout and completes.
 
+## 26. A node in maintenance mode is recognised by asking it, without credentials
+
+**Context.**
+A Talos node without a machine configuration, freshly booted or reset, runs in maintenance mode.
+Talos 1.14 then serves its API with a certificate from a maintenance CA of its own, does not ask for a client certificate, and allows reads only.
+The controller's mTLS connection fails the handshake against such a node, so it read no configuration and acted on nothing, but it reported only a failed read, and nothing but that failure kept it from applying.
+Omni checks for maintenance mode explicitly.
+
+**Decision.**
+When the read of a node's active configuration fails for a reason other than an unreachable node, the controller asks the node whether it is in maintenance mode.
+It opens a separate connection, as `talosctl --insecure` does: it does not verify the server and presents no client certificate, and it reads only the `MachineStatus` resource.
+A stage of `maintenance` marks the node `Maintenance` in the observation, with `TalosReachable` false; any other answer, or an error, leaves the failed read as it was.
+`Decide` sends such a node nothing.
+A node that has not started a change, or has finished one, goes to the phase `Maintenance` and the rollout goes on without it, as with a node not yet installed.
+A node found in maintenance mode in the middle of a change, from the try to the uncordon, or with a reboot recorded, fails and pauses the rollout: its configuration disappeared under the controller.
+A node that was running before and is now in maintenance mode raises a warning event.
+Once the node has a configuration again, it rejoins like a node that was installed late.
+
+**Consequences.**
+The probe is the one call that does not verify the server, which section 2 of [security.md][security] otherwise requires.
+It is safe because of what crosses it and what its answer can do: no credential, no configuration and no write cross it, and the only effect of a `maintenance` answer is that the controller leaves the node alone.
+An attacker who can answer in the node's place can make the controller skip that node, and could already do so by refusing the connection.
+A running node is never probed, since its authenticated read succeeds; an unreachable node is not probed either.
+The check is exercised against a fake client and a TLS server in the unit tests; the end-to-end tests do not yet boot a node into maintenance mode.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md
+[security]: security.md

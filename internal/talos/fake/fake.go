@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
 )
 
@@ -34,6 +36,7 @@ const (
 	// MethodEtcdForfeitLeadership is recorded for every forfeit, whether or not the member led.
 	MethodEtcdForfeitLeadership Method = "EtcdForfeitLeadership"
 	MethodVersion               Method = "Version"
+	MethodMaintenanceMode       Method = "MaintenanceMode"
 	MethodClose                 Method = "Close"
 )
 
@@ -42,7 +45,7 @@ const (
 // Active and Persisted are the two MachineConfig slots Talos keeps: Active
 // is what runs, Persisted is what the next boot loads. A NoReboot apply
 // sets both, a Staged apply sets Persisted, a try sets Active. A nil
-// Persisted is a node in maintenance mode.
+// Persisted is a node without a persisted MachineConfig resource.
 type Node struct {
 	Active    []byte
 	Persisted []byte
@@ -72,6 +75,10 @@ type Node struct {
 	Version string
 
 	Unreachable bool
+	// Maintenance is a node in Talos maintenance mode. Every call but
+	// MaintenanceMode fails as the TLS handshake with the cluster's
+	// credentials does.
+	Maintenance bool
 	// Rebooting is set by Reboot and cleared by CompleteReboot.
 	Rebooting bool
 
@@ -429,6 +436,11 @@ func (f *Fake) begin(ctx context.Context, op Op) (*Node, error) {
 		return nil, fmt.Errorf("node %s: %w", op.Node, talos.ErrUnreachable)
 	}
 
+	if err == nil && n.Maintenance && op.Method != MethodMaintenanceMode {
+		err = &talos.APIError{Node: op.Node, Op: string(op.Method), Code: codes.Unavailable,
+			Message: "connection error: desc = transport: authentication handshake failed"}
+	}
+
 	op.Config = bytes.Clone(op.Config)
 	op.Err = err
 	f.ops = append(f.ops, op)
@@ -724,6 +736,18 @@ func (c *client) Version(ctx context.Context, node string) (string, error) {
 	}
 
 	return n.Version, nil
+}
+
+func (c *client) MaintenanceMode(ctx context.Context, node string) (bool, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodMaintenanceMode, Node: node})
+	if err != nil {
+		return false, err
+	}
+
+	return n.Maintenance, nil
 }
 
 func (c *client) Close() error {
