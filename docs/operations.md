@@ -276,4 +276,38 @@ When anything was hidden, the message ends with the bootstrap secrets substitute
 To see the full message, resolve the configuration on a workstation that may hold the secrets and run `talosctl validate --mode metal --strict` on it.
 Decision 24 in [decisions.md](decisions.md) records the rules.
 
+## 13. Hold a node out of rollouts
+
+To keep one node out of every rollout, while it is repaired or investigated, list it in the manifest:
+
+```yaml
+spec:
+  rollout:
+    heldNodes:
+      - worker-3
+```
+
+When the hold cannot wait for a merge, annotate the live object instead, with a comma-separated list of node names:
+
+```shell
+kubectl -n talos-system annotate --overwrite mcs workload talos.netic.dk/hold-nodes=worker-3
+```
+
+The annotation adds to `heldNodes`; it does not lift a hold set there.
+Commit the hold to Git as well when it is to last, and remove the annotation afterwards:
+
+```shell
+kubectl -n talos-system annotate mcs workload talos.netic.dk/hold-nodes-
+```
+
+A held node is `Held`, and its message names the hold and the number of paths that differ.
+The controller does not dry-run, apply, drain or reboot it, and the rollout goes on with the next node.
+A node in the middle of a try or a reboot finishes that step first and is held afterwards.
+The rollout completes without the held node, and its message ends `held, waiting for the hold to be removed:` with the node names; `Ready` lists them too.
+A held node that is unavailable still counts against the disruption budget.
+
+Remove the node from `heldNodes`, or from the annotation, to release it.
+A node released during a rollout rejoins it; one released afterwards starts a new rollout of the same revision, which needs a new approval only if the digest changed.
+Decision 25 in [decisions.md](decisions.md) records why the hold is set on the `MachineConfigSet`.
+
 [samples]: ../config/samples/

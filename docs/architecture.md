@@ -127,6 +127,7 @@ The disruptive path is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `
 The upgrade path is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `Upgrading`, `Rebooting`, `Recovering`, then `Preflight` again and the live or disruptive path for the configuration.
 Only the disruptive and upgrade paths cordon, drain or reboot.
 A node whose Talos API does not answer is `AwaitingNode`; it is skipped and does not count against the budget.
+A node an operator holds through `spec.rollout.heldNodes` or the `talos.netic.dk/hold-nodes` annotation is `Held`; it is skipped, the rollout completes without it, and it counts against the budget only while it is unavailable, [decisions.md][decisions] entry 25.
 A node that is already in sync in both slots is `InSync` and takes no part.
 
 The health gate runs after every node, disruptive or not, and has to hold for the stabilisation period before the node commits or completes.

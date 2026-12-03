@@ -285,6 +285,8 @@ func (d *decider) runIdle() {
 		switch {
 		case reachable && obs.InSync && obs.PersistedInSync:
 			d.markInSync(n)
+		case d.heldBy(n) != "":
+			d.holdNode(n, obs, reachable)
 		case !reachable && (n.Phase == "" || n.Phase == v1alpha1.NodeAwaitingNode):
 			d.setPhase(n, v1alpha1.NodeAwaitingNode)
 			d.setMessage(n, msgAwaitingNode)
@@ -334,7 +336,7 @@ func (d *decider) reportOnly() {
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
 		obs, reachable := d.reachable(n)
-		if !reachable || (obs.InSync && obs.PersistedInSync) {
+		if !reachable || (obs.InSync && obs.PersistedInSync) || d.heldBy(n) != "" {
 			continue
 		}
 		d.setPhase(n, v1alpha1.NodeOutOfSync)
@@ -365,7 +367,8 @@ func (d *decider) startRollout() {
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
 		obs, reachable := d.reachable(n)
-		if (reachable && obs.InSync && obs.PersistedInSync) || (!reachable && n.Phase == v1alpha1.NodeAwaitingNode) {
+		if (reachable && obs.InSync && obs.PersistedInSync) || (!reachable && n.Phase == v1alpha1.NodeAwaitingNode) ||
+			d.heldBy(n) != "" {
 			continue
 		}
 		d.setPhase(n, v1alpha1.NodePending)
@@ -409,6 +412,7 @@ func (d *decider) runActive() {
 		d.resume()
 	}
 	d.refreshWaitingNodes()
+	d.refreshHolds()
 
 	for {
 		i := d.currentNode()
@@ -488,7 +492,7 @@ func (d *decider) cooldownLeft() time.Duration {
 // completed node still waiting for its uncordon is not.
 func (d *decider) terminal(n *v1alpha1.NodeStatus) bool {
 	switch n.Phase {
-	case v1alpha1.NodeInSync, v1alpha1.NodeAwaitingNode:
+	case v1alpha1.NodeInSync, v1alpha1.NodeAwaitingNode, v1alpha1.NodeHeld:
 		return true
 	case v1alpha1.NodeCompleted:
 		return !n.CordonedByController
@@ -575,6 +579,9 @@ func (d *decider) completeRollout() {
 	msg := fmt.Sprintf("revision %s applied", r.Revision)
 	if len(awaiting) > 0 {
 		msg += "; not yet installed: " + strings.Join(awaiting, ", ")
+	}
+	if held := d.heldNodes(); len(held) > 0 {
+		msg += "; held, waiting for the hold to be removed: " + strings.Join(held, ", ")
 	}
 	r.Message = truncate(msg)
 	d.st.LastAppliedRevision = r.Revision
