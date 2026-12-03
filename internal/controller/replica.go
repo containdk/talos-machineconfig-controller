@@ -313,13 +313,17 @@ func (r *MachineConfigSetReconciler) busySets(ctx context.Context, set *v1alpha1
 
 // replicaInput describes this process to Decide. Without a Replica the
 // controller runs alone: it has no identity and no standby, so the node it
-// runs on pauses as before handovers existed.
+// runs on pauses as before handovers existed. Adopting holds either way: a
+// process that never decided the set cannot know what another one did.
 func (r *MachineConfigSetReconciler) replicaInput(ctx context.Context, set *v1alpha1.MachineConfigSet, controllerNode string) rollout.Replica {
+	r.mu.Lock()
+	adopting := !r.adopted[client.ObjectKeyFromObject(set)]
+	r.mu.Unlock()
 	rep := r.Replica
 	if rep == nil {
-		return rollout.Replica{}
+		return rollout.Replica{Adopting: adopting}
 	}
-	in := rollout.Replica{Identity: rep.Identity, LeadingSince: rep.LeadingSince(), LeaseDuration: rep.LeaseDuration}
+	in := rollout.Replica{Identity: rep.Identity, LeadingSince: rep.LeadingSince(), LeaseDuration: rep.LeaseDuration, Adopting: adopting}
 	if controllerNode == "" {
 		return in
 	}

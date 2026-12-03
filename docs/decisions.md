@@ -185,6 +185,7 @@ Rebooting an etcd member also requires quorum without it, counting the member on
 **Consequences.**
 A cluster that has lost quorum gets no reboot from the controller until it recovers.
 An unhealthy member can be rebooted when the healthy members keep quorum, which is often how it recovers.
+Decision 39 makes one exception: the only member of a cluster the controller reaches from outside may be rebooted, since there is no quorum without it to keep.
 
 ## 12. Action intent is persisted, and recovery comes from observation
 
@@ -761,6 +762,61 @@ The first sends the container through another restart and lets the leader's pod 
 The second needs a manager that can campaign again after it released the Lease, which controller-runtime does not offer.
 Waiting before the election needs no change to the rollout rules, and the restarted process compares the deadline against the clock of the node that wrote it.
 The wait lasts at most three lease durations, 45 seconds, which ends before the liveness probe fails a third time; the health endpoints are not served meanwhile.
+
+## 38. A new leader holds a rollout it finds mid-disruption
+
+**Context.**
+Status is persisted before every action, and decision 12 recovers an interrupted action from observation.
+That is enough when a process crashes, but not when the management cluster's Kubernetes API is down: the controller cannot record a pause there, loses leadership after its renew deadline, and a replica that starts when the API returns finds the rollout still active and its approval still valid.
+It cannot tell whether the previous leader stopped in an orderly way or was cut off in the middle of something an operator should look at.
+
+**Decision.**
+A process decides each `MachineConfigSet` as adopting until one of its decisions settles the set; the reconciler keeps that in memory only, so every new process, and so every new leader, starts adopting.
+Only a leader reconciles, and a controller-runtime manager that loses leadership stops, so the first decision of a process is the first decision since it took leadership.
+
+An adopting decision of an active rollout with a node in a disruptive phase, `Draining`, `Staging`, `Upgrading`, `Rebooting` or `Recovering`, holds the rollout in `status.rollout.hold` with the reason `TakeoverUnverified` and sends nothing, unless the process verifies one of two cases:
+
+- the previous leader handed over to it, decision 37, and it accepted the handover in this decision;
+- the node is the only control plane of a cluster the controller reaches from outside, decision 39, in `Rebooting` or `Recovering`, and it runs a new boot with the desired configuration in both slots and the desired Talos version. While it has not come back and its phase timeout has not passed, the process waits, still adopting, and sends nothing; a node back with anything else, or not back in time, holds.
+
+A hold ends only with a resume, which also settles adopting.
+A resume gives every node in progress its full phase timeout again, since the hold may have outlasted it.
+A rollout without a node in a disruptive phase is settled at once: a live change in progress recovers through decision 12, since a try reverts by itself.
+A rollout that is held, or waits in `DiffOnly`, is not settled by being seen, so a later decision still checks it.
+
+**Consequences.**
+Every restart of the controller during a drain or a reboot needs an operator, including a rolling update of the controller's Deployment and a node failure under the leader.
+Upgrade the controller between rollouts.
+A handover moves the work without a hold, because the leader waits until no other set is mid-disruption before it hands over.
+The rule does not depend on the management cluster's API being down: the controller cannot observe that from a new process, so it treats every takeover mid-disruption alike.
+
+## 39. An outage of a cluster's Kubernetes API during a rollout holds it
+
+**Context.**
+A rollout reads the target cluster's Kubernetes API for node readiness, the budget, health checks, drains and the control-plane check.
+While the API is down every gate fails closed, so no new disruption starts, but a node already being drained, rebooted or verified is in the middle of something the controller can no longer see.
+The design asks for the rollout to stay paused when the API returns, except for the outage it causes itself when it reboots the only control plane of a cluster.
+Until now the controller never rebooted a single control plane at all, although the safety rule only forbids that for the cluster it runs in.
+
+**Decision.**
+The controller reports the target cluster's Kubernetes API as down when the client cannot be built, or when listing nodes fails without an answer or with a server error of status 500 or above.
+A refusal, such as Forbidden, is an answer.
+
+When the API is down while a node is in progress, `Applying`, `Committing`, `Draining`, `Staging`, `Upgrading`, `Rebooting`, `Recovering` or `Verifying`, the rollout records the time in `status.rollout.kubernetesAPIUnavailableSince`.
+Once that is 30 seconds ago, whether the API is still down or answers again, the rollout is held in `status.rollout.hold` with the reason `KubernetesAPIOutage`, and nothing more is sent until a resume.
+An outage shorter than 30 seconds is forgotten; it covers a virtual IP moving to another control plane when the one holding it reboots.
+
+The only control plane of a cluster the controller reaches through a kubeconfig may now be rebooted, with the rollout's approval like any reboot.
+Decision 11's quorum without the member does not exist with one member; the member has to be healthy, and the approval covers the outage.
+While that node is `Rebooting` or `Recovering`, an outage of the cluster's API is expected and not recorded.
+Those phases fail the node at their own timeouts, so the outage is bounded by them, and `Recovering` and `Verifying` only pass the node once it runs the desired configuration and its API server serves.
+The only control plane of the cluster the controller runs in is never rebooted, as before.
+
+**Consequences.**
+A cluster with one control plane can take a Talos upgrade from the controller without an operator at that node.
+A short blip of the API during a drain no longer needs an operator; a longer one always does, even when it ends on its own.
+The grace period is a constant; a site whose API endpoint takes longer to fail over gets holds it does not need, and a configurable period is a later change.
+An outage of the management cluster's own API cannot be recorded by the controller; decision 38 covers it.
 
 [architecture]: architecture.md
 [contain]: contain.md

@@ -179,7 +179,9 @@ func TestScenarioNodeDoesNotReturnAfterReboot(t *testing.T) {
 }
 
 // Scenario 8: a restart while a drain is blocked loses the drain result held
-// in memory; the new controller drains again and neither cordons nor stages twice.
+// in memory, and the new process cannot tell the restart from an outage, so
+// it holds the rollout. After a resume it drains again and neither cordons
+// nor stages twice.
 func TestScenarioRestartDuringDrain(t *testing.T) {
 	f := newFixture(t)
 	f.needsRebootOn(1)
@@ -190,6 +192,7 @@ func TestScenarioRestartDuringDrain(t *testing.T) {
 	require.Equal(t, v1alpha1.NodeDraining, nodeStatus(set, "w1").Phase)
 	f.advance(5 * time.Second)
 	f.mustReconcile()
+	drains := count(f.kube.callLog(), "DrainStep w1")
 
 	f.restart()
 	for range 3 {
@@ -200,13 +203,16 @@ func TestScenarioRestartDuringDrain(t *testing.T) {
 	w := nodeStatus(set, "w1")
 	assert.Equal(t, v1alpha1.NodeDraining, w.Phase)
 	assert.True(t, w.CordonedByController, "the cordon is known from status, not memory")
-	assert.Contains(t, w.Message, "default/app")
+	require.NotNil(t, set.Status.Rollout.Hold)
+	assert.Equal(t, rollout.ReasonTakeoverUnverified, set.Status.Rollout.Hold.Reason)
+	assert.Equal(t, drains, count(f.kube.callLog(), "DrainStep w1"), "nothing is evicted while held")
 	assert.Empty(t, writes(f.talos.callLog()), "nothing is staged while the drain is blocked")
 
 	f.kube.mu.Lock()
 	f.kube.drain = kubernetes.DrainResult{Done: true}
 	f.kube.mu.Unlock()
 	f.restart()
+	f.updateSet(func(s *v1alpha1.MachineConfigSet) { s.Annotations = map[string]string{v1alpha1.AnnotationResume: "1"} })
 	set = f.runUntil(60, 20*time.Second, completed)
 	assert.Equal(t, v1alpha1.RolloutCompleted, rolloutPhase(t, set))
 
@@ -220,8 +226,9 @@ func TestScenarioRestartDuringDrain(t *testing.T) {
 	assert.False(t, f.kube.isCordoned("w1"))
 }
 
-// Scenario 8: a restart while the node reboots does not reboot it again; the
-// new controller waits for the boot ID to change and verifies the node.
+// Scenario 8: a restart while the node reboots does not reboot it again. The
+// new process holds the rollout, also once the node is back, and after a
+// resume verifies the node.
 func TestScenarioRestartDuringReboot(t *testing.T) {
 	f := newFixture(t)
 	f.needsRebootOn(1)
@@ -237,10 +244,16 @@ func TestScenarioRestartDuringReboot(t *testing.T) {
 		f.advance(time.Minute)
 		f.mustReconcile()
 	}
-	assert.Equal(t, v1alpha1.NodeRebooting, nodeStatus(f.get(setName), "w1").Phase)
+	set = f.get(setName)
+	assert.Equal(t, v1alpha1.NodeRebooting, nodeStatus(set, "w1").Phase)
+	assert.True(t, stalledWith(rollout.ReasonTakeoverUnverified)(set))
 
-	f.restart()
 	f.talos.reachable(workerAddr, true)
+	f.advance(time.Minute)
+	f.mustReconcile()
+	assert.Equal(t, v1alpha1.NodeRebooting, nodeStatus(f.get(setName), "w1").Phase, "held while the node is back")
+
+	f.updateSet(func(s *v1alpha1.MachineConfigSet) { s.Annotations = map[string]string{v1alpha1.AnnotationResume: "1"} })
 	set = f.runUntil(60, 20*time.Second, completed)
 	assert.Equal(t, v1alpha1.RolloutCompleted, rolloutPhase(t, set))
 	assert.Equal(t, 1, count(f.talos.callLog(), "Reboot 10.0.0.2"))

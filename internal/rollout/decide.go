@@ -176,6 +176,9 @@ type decider struct {
 	// replan is a Kubernetes step a node needs before the one the rollout
 	// is in. runActive moves the rollout back to it.
 	replan v1alpha1.KubernetesStep
+	// adopted is true once this process has settled an active rollout it
+	// decides for the first time, see adopt.
+	adopted bool
 }
 
 // Decide returns the next status and actions. See the package documentation.
@@ -199,6 +202,7 @@ func Decide(in Input) Decision {
 		Actions:      d.actions,
 		Events:       d.events,
 		RequeueAfter: d.requeue,
+		Adopted:      !d.active() || d.adopted,
 	}
 }
 
@@ -441,13 +445,15 @@ func (d *decider) runActive() {
 		return
 	}
 	if d.in.ResumeRequested {
+		// The operator has looked at the rollout, which settles a takeover.
 		d.resume()
+		d.adopted = true
 	}
 	if h := r.Hold; h != nil {
 		d.pauseRollout(h.Reason, h.Message)
 		return
 	}
-	if d.settleHandover() {
+	if d.settleHandover() || d.adopt() || d.kubernetesOutage() {
 		return
 	}
 	d.refreshWaitingNodes()
@@ -572,7 +578,18 @@ func (d *decider) terminal(n *v1alpha1.NodeStatus) bool {
 // BootID is cleared: only a new pass through Draining records one and reboots.
 func (d *decider) resume() {
 	r := d.st.Rollout
+	if r.Hold != nil {
+		// A node in progress gets its full timeout again: the hold may have
+		// outlasted it, and the node was left as it was meanwhile.
+		for i := range d.st.Nodes {
+			if n := &d.st.Nodes[i]; inProgress(n.Phase) {
+				n.PhaseStartTime = d.nowPtr()
+				n.HealthySince = nil
+			}
+		}
+	}
 	r.Hold = nil
+	r.KubernetesAPIUnavailableSince = nil
 	if h := r.Handover; h != nil && h.AcceptedBy == "" {
 		r.Handover = nil
 	}
@@ -642,6 +659,7 @@ func (d *decider) completeRollout() {
 	r.CompletedAt = d.nowPtr()
 	r.CurrentNode = ""
 	r.Handover = nil
+	r.KubernetesAPIUnavailableSince = nil
 	var awaiting []string
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]

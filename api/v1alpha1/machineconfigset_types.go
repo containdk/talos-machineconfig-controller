@@ -336,6 +336,12 @@ type RolloutStatus struct {
 	// talos.netic.dk/resume annotation. Nothing is sent to any node meanwhile.
 	// +optional
 	Hold *RolloutHold `json:"hold,omitempty"`
+
+	// KubernetesAPIUnavailableSince is when the target cluster's Kubernetes
+	// API was first seen not answering while a node was in progress. An
+	// outage that lasts holds the rollout.
+	// +optional
+	KubernetesAPIUnavailableSince *metav1.Time `json:"kubernetesAPIUnavailableSince,omitempty"`
 }
 
 // Handover is the record a leading replica writes before it gives up
