@@ -433,6 +433,18 @@ func (t *talosMetrics) EtcdHealthy(ctx context.Context, node string) (bool, erro
 	return ok, err
 }
 
+func (t *talosMetrics) MetaValue(ctx context.Context, node string, key uint8) (string, bool, error) {
+	v, found, err := t.Client.MetaValue(ctx, node, key)
+	t.record("MetaValue", err)
+	return v, found, err
+}
+
+func (t *talosMetrics) WriteMeta(ctx context.Context, node string, key uint8, value []byte) error {
+	err := t.Client.WriteMeta(ctx, node, key, value)
+	t.record("WriteMeta", err)
+	return err
+}
+
 func (t *talosMetrics) MaintenanceMode(ctx context.Context, node string) (bool, error) {
 	ok, err := t.Client.MaintenanceMode(ctx, node)
 	t.record("MaintenanceMode", err)

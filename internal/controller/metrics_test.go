@@ -211,6 +211,10 @@ type erroringTalos struct {
 func (e erroringTalos) MachineConfig(context.Context, string) ([]byte, error)   { return nil, e.err }
 func (e erroringTalos) PersistedConfig(context.Context, string) ([]byte, error) { return nil, e.err }
 func (e erroringTalos) Reboot(context.Context, string) error                    { return e.err }
+func (e erroringTalos) MetaValue(context.Context, string, uint8) (string, bool, error) {
+	return "", false, e.err
+}
+func (e erroringTalos) WriteMeta(context.Context, string, uint8, []byte) error { return e.err }
 
 func TestTalosMetrics(t *testing.T) {
 	m := NewMetrics(prometheus.NewRegistry())
@@ -220,13 +224,18 @@ func TestTalosMetrics(t *testing.T) {
 	_, _ = m.instrumentTalos(erroringTalos{err: talos.ErrNotPersisted}, "c1").PersistedConfig(ctx, "n")
 	_ = m.instrumentTalos(erroringTalos{err: errors.New("boom")}, "c1").Reboot(ctx, "n")
 	_ = m.instrumentTalos(erroringTalos{}, "c1").Reboot(ctx, "n")
+	_, _, _ = m.instrumentTalos(erroringTalos{}, "c1").MetaValue(ctx, "n", 0x0e)
+	_ = m.instrumentTalos(erroringTalos{err: errors.New("boom")}, "c1").WriteMeta(ctx, "n", 0x0e, nil)
 
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.talosRequests.WithLabelValues("c1", "MachineConfig")))
 	assert.Equal(t, 2.0, testutil.ToFloat64(m.talosRequests.WithLabelValues("c1", "Reboot")))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.talosErrors.WithLabelValues("c1", "MachineConfig", talosErrUnreachable)))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.talosErrors.WithLabelValues("c1", "Reboot", talosErrOther)))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.talosRequests.WithLabelValues("c1", "MetaValue")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.talosRequests.WithLabelValues("c1", "WriteMeta")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.talosErrors.WithLabelValues("c1", "WriteMeta", talosErrOther)))
 	// A missing persisted configuration is an answer, not an error.
-	assert.Equal(t, 2, testutil.CollectAndCount(m.talosErrors))
+	assert.Equal(t, 3, testutil.CollectAndCount(m.talosErrors))
 	assert.Nil(t, m.instrumentTalos(nil, "c1"))
 }
 
