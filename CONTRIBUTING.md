@@ -28,7 +28,12 @@ Run `make test` and `make lint` before you open a pull request.
 Run `make test-e2e` when you change how the controller talks to Talos or Kubernetes: envtest runs as cluster administrator and fakes Talos, so RBAC, cache scope and Talos behaviour only show there.
 
 Tests use `github.com/stretchr/testify/assert` and `require`, with the expected value before the actual one.
-Test `rollout.Decide` with table-driven unit tests; it needs no fakes.
+Use `require` when the test cannot go on after a failed check, and `assert` otherwise.
+
+- Test `rollout.Decide` with table-driven unit tests; it needs no fakes.
+- Use envtest for CRD validation, reconciliation, conditions, watches and leases.
+- Use the fake Talos and Kubernetes clients for timeouts, partial failures, restarts and revision changes during a rollout.
+- A bug fix comes with a test that fails without it.
 
 ## 3. Safety rules
 
@@ -44,6 +49,7 @@ A change that breaks one of them needs a decision in [docs/decisions.md](docs/de
 - Never force-delete a pod. Drain through the Eviction API only.
 - Uncordon only a node the controller cordoned.
 - Never reboot the node the controller runs on, or the only control-plane node of the cluster it runs in.
+- A Talos upgrade needs the same approval and gates as a reboot. Never upgrade to an older version.
 
 ## 4. The contract package
 
@@ -60,13 +66,29 @@ When a change makes a comment stale, fix or delete it.
 
 ## 6. Commits and pull requests
 
-Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `feat`, `fix`, `refactor`, `chore` or `test`, with an optional scope, such as `fix(rollout): keep the try deadline across restarts`.
+Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/), with an optional scope, such as `fix(rollout): keep the try deadline across restarts`.
+
+| Type | For |
+| :--- | :--- |
+| `feat` | A new capability for users of the controller or the package. |
+| `fix` | A bug fix. |
+| `docs` | Documentation only. |
+| `test` | Tests only. |
+| `refactor` | A change to code that changes no behaviour. |
+| `chore` | Build, CI, dependencies and everything else. |
+
+Mark a breaking change with `!` before the colon, such as `feat(api)!: rename spec.rollout.cooldown`.
 Pull requests are squash-merged, so the title becomes the subject on `main`, and the subjects decide the release number: `!` bumps the major version, `feat` the minor, anything else the patch.
+Choose the type for what the change does to whoever uses the controller, not for how much work it was.
 
 - Write the title in the imperative, naming what the change does, in about 70 characters. Keep one idea per title.
-- Open the body with one to three plain sentences on what changes and why, then `Changes` and `Testing` headings. Under `Testing`, list the commands that ran and what they showed.
-- Update `docs/` in the same pull request as the code.
-- Documentation under `docs/` uses one sentence per line, numbered headings and reference-style links.
+- Write the commit body, when there is one, about why the change is needed. Wrap it at 72 characters.
+- Open the pull request body with one to three plain sentences on what changes and why, then `Changes`, `Why` and `Testing` headings. Under `Testing`, list the commands that ran and what they showed.
+- Keep a pull request to one change. Split unrelated changes.
+- Update `docs/` in the same pull request as the code. Record a behaviour choice in [docs/decisions.md](docs/decisions.md).
+- Documentation under `docs/` uses plain US English, one sentence per line, numbered headings and reference-style links.
+- Never put a real secret, machine configuration, host name or address of a real installation into a commit, an issue or a pull request.
+- A maintainer reviews and merges every pull request. Approval by a code owner is required.
 
 ## 7. Licence
 
