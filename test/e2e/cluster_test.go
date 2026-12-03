@@ -92,6 +92,9 @@ name: %[1]s
 endpoints:
   - url: http://%[1]s
 `, e.registryHost())
+	if e.pullThrough {
+		patch += e.pullThroughPatch()
+	}
 	// talosctl points the nodes at a DNS forwarder on the gateway, which does
 	// not answer on some workstations, such as macOS behind a local DNS proxy;
 	// the nodes then cannot pull their installer and never bootstrap.

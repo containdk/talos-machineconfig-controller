@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -35,6 +36,9 @@ const (
 	registryImage       = "registry:2.8.3"
 	artifactImage       = "nginx:1.29-alpine"
 	workloadImage       = "registry.k8s.io/pause:3.10"
+	// e2eLabel marks the containers and volumes a run creates, which
+	// make test-e2e-clean finds by it.
+	e2eLabel = "talos-machineconfig-controller.e2e=true"
 )
 
 // env is the environment every test runs in. TestMain builds it once.
@@ -67,7 +71,11 @@ type environment struct {
 
 	registryPort int
 	artifactPort int
-	containers   []string
+	// pullThrough routes the nodes' image pulls through caches on the host,
+	// by upstream registry in cachePorts.
+	pullThrough bool
+	cachePorts  map[string]int
+	containers  []string
 
 	nodes []node
 	// adopted holds each node's configuration as the cluster created it, by node name.
@@ -140,6 +148,7 @@ func setup(ctx context.Context) (*environment, error) {
 	}
 	ownDir := os.Getenv("E2E_WORKDIR") == ""
 	keep, _ := strconv.ParseBool(os.Getenv("E2E_KEEP"))
+	pullThrough, _ := strconv.ParseBool(os.Getenv("E2E_PULL_THROUGH"))
 	controlPlanes, err := strconv.Atoi(getenv("E2E_CONTROL_PLANES", "1"))
 	if err != nil || (controlPlanes != 1 && controlPlanes != 3) {
 		return nil, fmt.Errorf("E2E_CONTROL_PLANES %q is neither 1 nor 3", os.Getenv("E2E_CONTROL_PLANES"))
@@ -161,17 +170,20 @@ func setup(ctx context.Context) (*environment, error) {
 		ownDir:         ownDir,
 		repoRoot:       root,
 		keep:           keep,
+		pullThrough:    pullThrough,
 		talosconfig:    filepath.Join(dir, "talosconfig"),
 		kubeconfig:     filepath.Join(dir, "kubeconfig"),
 		adopted:        map[string][]byte{},
 	}
-	log.Printf("e2e: provisioner %s, cluster %s, %d control planes, work directory %s", prov.name(), e.name, controlPlanes, dir)
+	log.Printf("e2e: provisioner %s, cluster %s, %d control planes, pull-through caches %t, work directory %s",
+		prov.name(), e.name, controlPlanes, pullThrough, dir)
 
 	steps := []struct {
 		name string
 		fn   func(context.Context) error
 	}{
 		{"reserve ports", e.reservePorts},
+		{"start the pull-through caches", e.startCaches},
 		{"create the Talos cluster", e.createCluster},
 		{"start the registry and the artifact server", e.startHelpers},
 		{"build and push the controller image", e.pushImage},
@@ -191,8 +203,8 @@ func setup(ctx context.Context) (*environment, error) {
 func (e *environment) teardown() {
 	if e.keep {
 		log.Printf("e2e: E2E_KEEP is set; the cluster and helpers stay up. Remove them with:\n"+
-			"  talosctl cluster destroy --name %s --state %s\n  docker rm -f %s-registry %s-artifacts",
-			e.name, e.stateDir(), e.name, e.name)
+			"  talosctl cluster destroy --name %s --state %s\n  docker rm -f %s",
+			e.name, e.stateDir(), strings.Join(e.containers, " "))
 		return
 	}
 	if err := e.prov.destroy(context.Background(), e); err != nil {
