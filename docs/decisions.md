@@ -567,7 +567,7 @@ The matrix is read from the machinery, not kept in this repository.
 An upgrade that would leave a node on a Kubernetes version its new Talos release does not support stops before any node is disrupted; the operator moves Kubernetes first.
 The check applies under `External` too, which closes the support-matrix item of [plan.md][plan] section 17.
 
-## 24. A validation error names the document and field, never a value
+## 28. A validation error names the document and field, never a value
 
 **Context.**
 Talos validates a configuration with free-text messages, collected per document into a list, and many of them quote the rejected value.
@@ -589,7 +589,7 @@ The check compares against every value in the configuration, not only secrets, s
 A validator that printed a value transformed beyond its words, such as a decoded secret, would pass the check; none of the Talos 1.14 validators does.
 Errors from loading the configuration, before validation, are still reported without the loader's message, since the YAML decoder quotes truncated values the check cannot recognise.
 
-## 25. An operator holds a node out of rollouts by name, in the spec or by annotation
+## 29. An operator holds a node out of rollouts by name, in the spec or by annotation
 
 **Context.**
 Omni can lock a machine so that no update touches it.
@@ -617,7 +617,7 @@ A held node can stay out of sync for as long as the hold lasts, and later revisi
 A rollout does not stay open waiting for a held node, which would hold back every later revision behind the pinned snapshot, section 7 of [architecture.md][architecture].
 A node held while it was cordoned by the controller stays cordoned until it rejoins a rollout and completes.
 
-## 26. A node in maintenance mode is recognised by asking it, without credentials
+## 30. A node in maintenance mode is recognised by asking it, without credentials
 
 **Context.**
 A Talos node without a machine configuration, freshly booted or reset, runs in maintenance mode.

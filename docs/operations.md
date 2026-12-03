@@ -274,7 +274,7 @@ Each problem starts with the document kind, followed by Talos's message.
 Talos messages often quote the rejected value, which after resolution may be a secret, so quoted text is shown as `"..."`, and a message that would still show part of a value reads `a field fails validation; the message quotes a configuration value and is withheld`.
 When anything was hidden, the message ends with the bootstrap secrets substituted into the configuration, which is where a value from outside Git comes from.
 To see the full message, resolve the configuration on a workstation that may hold the secrets and run `talosctl validate --mode metal --strict` on it.
-Decision 24 in [decisions.md](decisions.md) records the rules.
+Decision 28 in [decisions.md](decisions.md) records the rules.
 
 ## 13. Hold a node out of rollouts
 
@@ -308,12 +308,12 @@ A held node that is unavailable still counts against the disruption budget.
 
 Remove the node from `heldNodes`, or from the annotation, to release it.
 A node released during a rollout rejoins it; one released afterwards starts a new rollout of the same revision, which needs a new approval only if the digest changed.
-Decision 25 in [decisions.md](decisions.md) records why the hold is set on the `MachineConfigSet`.
+Decision 29 in [decisions.md](decisions.md) records why the hold is set on the `MachineConfigSet`.
 
 ## 14. A node in maintenance mode
 
 A Talos node without a machine configuration, freshly booted or reset, runs in maintenance mode.
-The controller recognises it by asking the node, decision 26 in [decisions.md](decisions.md), and never applies to it or reboots it.
+The controller recognises it by asking the node, decision 30 in [decisions.md](decisions.md), and never applies to it or reboots it.
 
 A node in maintenance mode is `Maintenance`, with the message `Talos maintenance mode: the node has no machine configuration; the controller sends it nothing until it is installed`.
 A rollout goes on without it, and its message and `Ready` list it as `in maintenance mode`.
