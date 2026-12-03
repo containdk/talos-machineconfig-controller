@@ -237,6 +237,8 @@ type fakeTalos struct {
 	onReboot func(n *fakeTalosNode)
 	news     int
 	closed   int
+	// newErr fails New, as when the cluster's talosconfig cannot be used.
+	newErr error
 }
 
 func newFakeTalos() *fakeTalos {
@@ -246,6 +248,9 @@ func newFakeTalos() *fakeTalos {
 func (f *fakeTalos) New(context.Context, []byte, string) (talos.Client, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.newErr != nil {
+		return nil, f.newErr
+	}
 	f.news++
 	return &fakeTalosClient{f: f}, nil
 }
