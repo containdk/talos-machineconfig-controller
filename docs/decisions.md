@@ -810,7 +810,7 @@ A newer revision that cannot be fetched, loaded or resolved is left waiting; it 
 - The pause is one the revision causes: `DryRunRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `InstallerNotPinned` or `IntermediateConfigFailed`.
   Each is raised in `Preflight`, before anything but a dry run or an installer pull reaches the node.
 - No node is in the middle of a change.
-  A node is, when its phase is past `Preflight` and short of a committed state, or it has a try in flight, a boot ID or reboot count recorded, a cordon the controller set, a Talos upgrade installed, or a last action other than a dry run.
+  A node is, when its phase is past `Preflight` and short of a committed state, or it has a try in flight, a boot ID or reboot count recorded, a cordon the controller set, a Talos upgrade installed, a last action other than a dry run, or an installer pull or install still running in the operation runner, entry 35.
   `Pending`, `Preflight`, `AwaitingApproval`, `Paused`, `InSync`, `Completed`, `AwaitingNode`, `Held` and `Maintenance` qualify when none of those holds.
 
 The replacement ends the rollout without completing it: `status.rollout` is cleared, the snapshot is unpinned, a lease the set holds is released, and paused nodes go back to `Pending`.
