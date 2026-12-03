@@ -57,6 +57,15 @@ type Client interface {
 	// ApplyTry activates cfg without persisting it. The node reverts to its
 	// persisted configuration after timeout unless a NO_REBOOT apply follows.
 	ApplyTry(ctx context.Context, node string, cfg []byte, timeout time.Duration) (ApplyResult, error)
+	// PullImage pulls an image into the system containerd namespace, where
+	// Upgrade looks for the installer. Pulling an image already present is
+	// cheap, so it is safe to repeat.
+	PullImage(ctx context.Context, node, image string) error
+	// Upgrade installs the Talos version of the installer image into the
+	// node's inactive boot slot with LifecycleService.Upgrade, without a
+	// reboot. The node boots it on its next reboot. An installer that exits
+	// non-zero returns ErrUpgradeFailed. The image must have been pulled.
+	Upgrade(ctx context.Context, node, image string) error
 	// Reboot requests a normal reboot.
 	Reboot(ctx context.Context, node string) error
 	// EtcdForfeitLeadership asks the member on a control-plane node to hand
@@ -93,4 +102,7 @@ var (
 	// ErrRejected wraps an InvalidArgument from an apply: the node refused the
 	// configuration. The message never carries configuration values.
 	ErrRejected = errors.New("configuration rejected by the node")
+	// ErrUpgradeFailed means the installer of an upgrade ran and exited
+	// non-zero. Talos reports that in the stream, not as an error.
+	ErrUpgradeFailed = errors.New("talos installer exited non-zero")
 )

@@ -426,6 +426,40 @@ A site that leaves the images out of its configuration has no hold before an upg
 The configurations `cmd/compose` writes always name every image, since the composer requires a Kubernetes version.
 A rollout pinned before a Kubernetes upgrade that pauses after it cannot take the revision that fixes Git, which waits for the pinned rollout; [plan.md][plan] section 17 records that as open.
 
+## 23. Prototype: Talos upgrades in the controller
+
+**Status.**
+A spike for KUBERNETES-3832, behind `spec.rollout.talosUpgrade: Controller`, default `External`.
+It does not replace entry 20 unless that entry is revised.
+
+**Context.**
+Entry 20 leaves Talos upgrades to tuppr.
+A security review of tuppr found node annotations that steer the installer target, an `os:admin` Secret reachable from hook Jobs, broad default RBAC and an AGPL-3.0 licence.
+The controller already holds `os:admin`, already drains and reboots under an approved digest, and already holds a node whose Talos version differs from the one its configuration was composed for, entry 19.
+Talos 1.14 offers `LifecycleService.Upgrade`, which installs into the inactive A/B slot and streams progress, and `ImageService.Pull`; `MachineService.Upgrade` is deprecated and goes in Talos 1.18.
+Talos 1.13 and later no longer check etcd before an upgrade.
+
+**Decision.**
+Under `Controller`, the Talos version hold of entry 19 becomes the trigger for a newer version; an older one, or one that cannot be ordered, pauses the node with `TalosDowngrade`.
+The installer image is the one the desired configuration names, so the Talos version stays one input in Git.
+The classifier reports an installer tag that names another version as `Upgrade`, above `Reboot`, for review in `DiffOnly`; the rollout plans from the node's version, not from the class.
+The upgrade needs the approval of a reboot, and passes the same gates: approval, controller node, single or two-member etcd, budget, quorum and lease.
+Before the first drain, the installer is pulled on every node of the rollout that needs it; three failed pulls pause the rollout before any node is disrupted.
+The upgrade runs after the drain, as its own action with its intent in `lastAction`, then the reboot of entry 9 with its boot ID and re-issue rules.
+Talos reports a failed install as a non-zero exit code in the stream, not as an error; the controller records it as a rejection and fails the node without retrying.
+A broken stream is a transport failure and is retried up to three times, since the inactive slot holds nothing the node uses.
+Back on the new version, the node returns to `Preflight`, still cordoned, and the configuration composed for that version is dry-run and applied by the live or disruptive path.
+A node that boots its old version fails.
+
+The configuration is not dry-run before the upgrade, since the old version may not know its fields.
+The configuration and the upgrade are not combined into one reboot: staging a configuration for a version the node does not yet run would be validated by the wrong version.
+A node with a reboot-class change therefore reboots twice in the rollout, both under the one approval.
+
+**Consequences.**
+The controller gains no new credential, RBAC or workload: the pull, the install and the reboot are calls on the Talos API it already uses.
+The pull and the install run inside the reconcile, for up to 10 and 15 minutes, which holds that set's reconcile and approaches the 15-minute disruption lease.
+Kubernetes component upgrades, approval consumption, a support-matrix check, silences and metrics are not part of this prototype; [plan.md][plan] section 17 lists them.
+
 [contain]: contain.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

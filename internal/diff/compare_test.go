@@ -156,9 +156,9 @@ func TestCompare(t *testing.T) {
 			want:    []Change{{Path: "VolumeConfig[EPHEMERAL]/mount.secure", Class: Reboot}},
 		},
 		{
-			name:    "install image is ignored",
+			name:    "install image of the same Talos version is ignored",
 			desired: machineField(t, base, "    install:\n        image: "+installImage+"\n"),
-			actual:  machineField(t, base, "    install:\n        image: factory.talos.dev/installer/other:v1.14.0\n"),
+			actual:  machineField(t, base, "    install:\n        image: factory.talos.dev/installer/other:v1.14.1-1\n"),
 			want:    []Change{{Path: "machine.install.image", Class: Ignored}},
 		},
 		{

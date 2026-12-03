@@ -227,6 +227,15 @@ spec:
                     description: RebootTimeout bounds how long a node may take to
                       return after a reboot.
                     type: string
+                  talosUpgrade:
+                    default: External
+                    description: |-
+                      TalosUpgrade says whether this controller upgrades Talos on a node whose
+                      version differs from the one its configuration was composed for.
+                    enum:
+                    - External
+                    - Controller
+                    type: string
                 type: object
               sourceRef:
                 description: SourceReference points at a Flux source.
@@ -408,12 +417,13 @@ spec:
                           type: string
                         rejected:
                           description: |-
-                            Rejected is set when the node refused the configuration itself, as
-                            opposed to a transport failure. A rejection is not retried.
+                            Rejected is set when the node refused the configuration itself, or an
+                            upgrade's installer exited non-zero, as opposed to a transport failure.
+                            A rejection is not retried.
                           type: boolean
                         type:
-                          description: Type is DryRun, ApplyTry, Commit, ApplyStaged
-                            or Reboot.
+                          description: Type is DryRun, ApplyTry, Commit, ApplyStaged,
+                            Upgrade or Reboot.
                           type: string
                       required:
                       - attempt
@@ -482,6 +492,48 @@ spec:
                           type: string
                       required:
                       - bootID
+                      type: object
+                    upgrade:
+                      description: Upgrade is the Talos upgrade this rollout makes
+                        on the node, if any.
+                      properties:
+                        done:
+                          description: Done is set once the node came back on To and
+                            healthy.
+                          type: boolean
+                        from:
+                          description: From is the Talos version the node ran when
+                            the upgrade was planned.
+                          type: string
+                        installed:
+                          description: |-
+                            Installed is set once the installer wrote the new version to the
+                            inactive boot slot and exited zero. The node boots it on its next reboot.
+                          type: boolean
+                        pullAttempts:
+                          description: PullAttempts counts installer pulls issued
+                            in this rollout.
+                          format: int32
+                          type: integer
+                        pullError:
+                          description: PullError is the error of the last pull.
+                          maxLength: 256
+                          type: string
+                        pullIssuedAt:
+                          description: PullIssuedAt is when the last pull was issued.
+                          format: date-time
+                          type: string
+                        pulled:
+                          description: Pulled is set once the node pulled the installer
+                            image.
+                          type: boolean
+                        to:
+                          description: To is the Talos version the configuration was
+                            composed for.
+                          type: string
+                      required:
+                      - from
+                      - to
                       type: object
                   required:
                   - name

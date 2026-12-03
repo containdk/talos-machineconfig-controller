@@ -41,7 +41,13 @@ import (
 // command runs name with args and returns its standard output. The error
 // carries standard error.
 func command(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	return commandIn(ctx, "", env, name, args...)
+}
+
+// commandIn runs name in dir, or in the current directory when dir is empty.
+func commandIn(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

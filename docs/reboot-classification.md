@@ -31,6 +31,10 @@ The table in `internal/diff/classify.go` maps a prefix to a class. The lookup ke
 | `machine.install` | Read only by the install sequence in `internal/app/machined/pkg/runtime/v1alpha1/v1alpha1_sequencer.go` and `v1alpha1_sequencer_tasks.go`, which runs on a node that is not installed, and by upgrades that pass their own image. Still applied, because tuppr reads `machine.install.image` from the node. |
 | `UnattendedInstallConfig` | `internal/app/machined/pkg/controllers/runtime/unattended_install.go` returns early with the installed phase when the node is already installed. Still applied, because tuppr reads `installer.image` from this document before `machine.install.image`. |
 
+An installer image whose tag names another Talos version than the node's active configuration, at `machine.install.image` or `UnattendedInstallConfig/installer.image`, is classified `Upgrade` instead, ranked above `Reboot`.
+The comparison sees two configurations, not the node, so the controller turns `Upgrade` back into `Ignored` for a node that already runs the version the image names.
+`Upgrade` does not count as a reboot in the comparison; under `talosUpgrade: Controller` the rollout plans the upgrade from the node's version, see [operations.md](operations.md) section 11.
+
 ## 5. Live entries in the v1alpha1 document
 
 Controller paths are relative to `internal/app/machined/pkg/controllers/` in the Talos v1.14.1 source unless stated otherwise.
