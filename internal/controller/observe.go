@@ -65,6 +65,7 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 	if err != nil {
 		return nil, &conditionError{Reason: ReasonTalosClientFailed, Message: fmt.Sprintf("Talos client for %s: %v", tc.Name, err), Retry: err}
 	}
+	tcl = r.Metrics.instrumentTalos(tcl, tc.Name)
 	obs.Talos = tcl
 
 	kc, err := r.clients.kubeCluster(ctx, r.Kubernetes, tcKey, creds)

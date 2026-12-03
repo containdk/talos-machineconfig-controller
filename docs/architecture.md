@@ -44,7 +44,7 @@ Flux source-controller fetches the files through the controller's own `GitReposi
 | Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the management cluster and the `kubeconfig-<cluster>` Secret for any other cluster. |
 | Upgrade window | `internal/window` | Evaluates `spec.rollout.window` at a given time: whether it is open, when it closes, and when an operation of a given length next fits. The reconciler loads the time zone; the evaluation reads no clock. |
 | Rollout state machine | `internal/rollout` | `Decide`: from persisted status and fresh observations, returns the next status and the actions to run. |
-| Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. |
+| Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. They record events, and set the metrics in [metrics.md][metrics] from the status each reconcile computes. |
 | Operation runner | `internal/runner` | Runs installer pulls and installs outside the reconcile, one per set, node and action, renews the disruption lease while each runs, and queues a reconcile when one returns. It runs on the leader only. |
 
 Talos connectivity never depends on the target cluster's Kubernetes API.
@@ -231,6 +231,7 @@ A failure in one cluster never blocks another.
 Two `MachineConfigSet` objects must not target the same cluster; the second is rejected.
 
 [decisions]: decisions.md
+[metrics]: metrics.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md
 [skew]: https://kubernetes.io/releases/version-skew-policy/
