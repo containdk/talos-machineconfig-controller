@@ -204,7 +204,7 @@ A rollout that pauses for a reason its own configuration causes is replaced by a
 The reasons are `DryRunRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `InstallerNotPinned` and `IntermediateConfigFailed`.
 Commit the fix; the controller ends the paused rollout with the event `RolloutReplaced`, and the next reconcile starts the rollout of the new revision.
 
-A rollout with a node in the middle of a change is never replaced: a node tried, staged, drained, upgraded or rebooted, or cordoned by the controller, that is not back to a committed state.
+A rollout with a node in the middle of a change is never replaced: a node tried, staged, drained, upgraded or rebooted, or cordoned by the controller, that is not back to a committed state, or one with an installer pull or install still running, `status.nodes[].operation`.
 Its message says which node holds the newer revision back.
 Finish it with a resume, or wait for it to fail, then the newer revision follows.
 Other pauses, such as `RebootDisabled` or `EtcdQuorum`, need a person and a resume as above, and a rollout waiting for an approval is not replaced either; [decisions.md][decisions] entry 34 lists them.

@@ -106,6 +106,15 @@ func TestNewerRevisionReplacesPausedRollout(t *testing.T) {
 			},
 			wantMessage: "node w1 has a reboot recorded",
 		},
+		{
+			// A pull runs for every node of a Talos upgrade before the
+			// first drain; replacing the rollout under it would leave the
+			// call running for a rollout that no longer exists.
+			name:        "a node with an installer pull in flight",
+			setup:       downgradeInput,
+			change:      func(in *Input) { in.InFlight = map[string][]ActionType{"w1": {ActionPullInstaller}} },
+			wantMessage: "node w1 has PullInstaller in flight",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
