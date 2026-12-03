@@ -83,6 +83,13 @@ type Client interface {
 	// EtcdHealthy reports whether the etcd member on a control-plane node is
 	// healthy: its status reports no errors and no alarm is raised for it.
 	EtcdHealthy(ctx context.Context, node string) (bool, error)
+	// MaintenanceMode reports whether the node runs Talos in maintenance
+	// mode: booted without a machine configuration and waiting for one. Talos
+	// then serves its API with a certificate of its own and without asking
+	// for a client certificate, so the cluster's talosconfig cannot reach it,
+	// and this call asks without credentials. It sends nothing but the read
+	// of the machine status. An error means the question went unanswered.
+	MaintenanceMode(ctx context.Context, node string) (bool, error)
 	Close() error
 }
 

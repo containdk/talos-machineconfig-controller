@@ -514,7 +514,7 @@ Raised while building the first draft:
 1. A failed apply or stage action fails the node only at the health or reboot timeout. Feeding action errors into `Decide` would shorten that.
 1. Which namespace holds the controller's `GitRepository`, and where its credentials come from.
 1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.
-1. From the comparison with Omni: an explicit check that a node is in maintenance mode, which today is only kept safe by its configuration read failing. The per-node hold an operator can set to keep one node out of every rollout is built, decision 25.
+1. From the comparison with Omni: an explicit check that a node is in maintenance mode, and a per-node hold an operator can set to keep one node out of every rollout. Both are built: the hold is decision 25 and the maintenance-mode check decision 26.
 
 Raised by the review of tuppr and kangal-patch, decision 20, and by decision 24:
 

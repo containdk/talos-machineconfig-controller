@@ -24,3 +24,18 @@ func TestHeldNodes(t *testing.T) {
 	}, heldNodes(set))
 	assert.Empty(t, heldNodes(&v1alpha1.MachineConfigSet{}))
 }
+
+func TestHoldPassedToDecide(t *testing.T) {
+	f := newFixture(t)
+	f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+		s.Spec.Rollout.HeldNodes = []string{"w1"}
+		s.Annotations = map[string]string{v1alpha1.AnnotationHoldNodes: "cp1"}
+	})
+
+	f.mustReconcile()
+
+	assert.Equal(t, map[string]string{
+		"w1":  "spec.rollout.heldNodes",
+		"cp1": "the talos.netic.dk/hold-nodes annotation",
+	}, f.decide.last().Held)
+}

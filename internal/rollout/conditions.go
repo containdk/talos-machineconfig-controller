@@ -136,6 +136,9 @@ func (d *decider) appliedMessage() string {
 	if len(awaiting) > 0 {
 		msg += "; not yet installed: " + strings.Join(awaiting, ", ")
 	}
+	if mm := d.maintenanceNodes(); len(mm) > 0 {
+		msg += "; in maintenance mode: " + strings.Join(mm, ", ")
+	}
 	if held := d.heldNodes(); len(held) > 0 {
 		msg += "; held: " + strings.Join(held, ", ")
 	}

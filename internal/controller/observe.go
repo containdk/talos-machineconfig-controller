@@ -126,6 +126,15 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 		return o, "", "Talos API unreachable", true
 	}
 	if err != nil {
+		// A node in maintenance mode answers with a certificate the cluster's
+		// CA did not sign, so the read fails at the handshake. Only a positive
+		// answer from the node changes anything: the node is then observed and
+		// reported, and Decide sends it nothing.
+		if maint, perr := tcl.MaintenanceMode(ctx, addr); perr == nil && maint {
+			o.Maintenance = true
+			r.observeKube(ctx, kc, n.Name, &o)
+			return o, "", "Talos maintenance mode", true
+		}
 		return o, addr, fmt.Sprintf("reading machine configuration: %v", err), false
 	}
 	o.TalosReachable, o.Address = true, addr

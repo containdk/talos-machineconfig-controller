@@ -14,6 +14,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 	"github.com/containdk/talos-machineconfig-controller/internal/diff"
 	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
@@ -139,6 +141,9 @@ type fakeTalosNode struct {
 	persisted   []byte
 	bootID      string
 	unreachable bool
+	// maintenance is a node in Talos maintenance mode: every authenticated
+	// call fails as the TLS handshake with the cluster's credentials does.
+	maintenance bool
 	etcdHealthy bool
 	// version is the Talos version the node reports; empty is unknown.
 	version string
@@ -236,7 +241,9 @@ type fakeTalos struct {
 	// onReboot sees the node as the reboot finds it, before it activates the persisted slot.
 	onReboot func(n *fakeTalosNode)
 	news     int
-	closed   int
+	// maintenanceProbes counts MaintenanceMode calls.
+	maintenanceProbes int
+	closed            int
 	// newErr fails New, as when the cluster's talosconfig cannot be used.
 	newErr error
 }
@@ -312,6 +319,10 @@ func (c *fakeTalosClient) node(addr string) (*fakeTalosNode, error) {
 	n, ok := c.f.nodes[addr]
 	if !ok || n.unreachable {
 		return nil, fmt.Errorf("%s: %w", addr, talos.ErrUnreachable)
+	}
+	if n.maintenance {
+		return nil, &talos.APIError{Node: addr, Op: "call", Code: codes.Unavailable,
+			Message: "connection error: desc = transport: authentication handshake failed"}
 	}
 	return n, nil
 }
@@ -529,6 +540,17 @@ func (c *fakeTalosClient) Version(_ context.Context, addr string) (string, error
 		return "", err
 	}
 	return n.version, nil
+}
+
+func (c *fakeTalosClient) MaintenanceMode(_ context.Context, addr string) (bool, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	n, ok := c.f.nodes[addr]
+	if !ok || n.unreachable {
+		return false, fmt.Errorf("%s: %w", addr, talos.ErrUnreachable)
+	}
+	c.f.maintenanceProbes++
+	return n.maintenance, nil
 }
 
 func (c *fakeTalosClient) Close() error {

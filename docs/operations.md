@@ -310,4 +310,17 @@ Remove the node from `heldNodes`, or from the annotation, to release it.
 A node released during a rollout rejoins it; one released afterwards starts a new rollout of the same revision, which needs a new approval only if the digest changed.
 Decision 25 in [decisions.md](decisions.md) records why the hold is set on the `MachineConfigSet`.
 
+## 14. A node in maintenance mode
+
+A Talos node without a machine configuration, freshly booted or reset, runs in maintenance mode.
+The controller recognises it by asking the node, decision 26 in [decisions.md](decisions.md), and never applies to it or reboots it.
+
+A node in maintenance mode is `Maintenance`, with the message `Talos maintenance mode: the node has no machine configuration; the controller sends it nothing until it is installed`.
+A rollout goes on without it, and its message and `Ready` list it as `in maintenance mode`.
+A node that was running before raises a warning event with reason `NodeInMaintenance`: it was reset or lost its configuration.
+A node found in maintenance mode in the middle of a change fails and pauses the rollout.
+
+Install the node as for a new node, for example with `talosctl apply-config --insecure` and the configuration composed for it.
+Once it answers with a configuration, the controller compares it with Git like any other node; resume a paused rollout as in section 6.
+
 [samples]: ../config/samples/
