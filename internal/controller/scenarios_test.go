@@ -72,6 +72,9 @@ func (f *fixture) addNode(name string, role machineconfig.Role, addr string, syn
 // controller restart does: everything it held in memory is gone.
 func (f *fixture) restart() {
 	old := f.r
+	if old.Runner != nil {
+		old.Runner.Stop()
+	}
 	f.r = &MachineConfigSetReconciler{
 		Client:              old.Client,
 		APIReader:           old.APIReader,
@@ -93,6 +96,8 @@ func (f *fixture) restart() {
 		ControllerNodeName:  old.ControllerNodeName,
 		LeaseDuration:       old.LeaseDuration,
 		Now:                 old.Now,
+		Clock:               old.Clock,
+		busyRetry:           old.busyRetry,
 	}
 }
 

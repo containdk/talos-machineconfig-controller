@@ -507,3 +507,83 @@ func TestUpgradeStatusIsPersistedBeforeTheAction(t *testing.T) {
 	assert.True(t, n.Upgrade.Pulled)
 	assert.True(t, n.CordonedByController)
 }
+
+func TestUpgradeInFlightIsNeitherReissuedNorTimedOut(t *testing.T) {
+	s := newSim(t, upgradeInput("w1"))
+	s.until(30, phaseIs("w1", upgrading))
+	n := s.node("w1")
+	la := *n.LastAction
+	la.Acknowledged = false
+	n.LastAction = &la
+	s.installed["w1"] = false
+	s.in.InFlight = map[string][]ActionType{"w1": {ActionUpgrade}}
+
+	// Past the retry delay and the reboot timeout from the drain, the install
+	// still runs: nothing is issued and the node does not fail.
+	s.in.Now = s.in.Now.Add(defaultRebootTimeout + time.Minute)
+	d := Decide(s.in)
+	assert.Empty(t, d.Actions)
+	assert.Equal(t, upgrading, nodePhase(d, "w1"))
+	assert.Equal(t, int32(1), d.Status.Nodes[0].LastAction.Attempt)
+	assert.Contains(t, nodeMessage(d, "w1"), "installing Talos v1.14.7")
+	assert.Equal(t, requeueFast, d.RequeueAfter)
+
+	// Once the result is recorded the rollout goes on to the reboot.
+	s.in.InFlight = nil
+	s.in.Status = *d.Status.DeepCopy()
+	s.record("w1", true, "", false)
+	s.installed["w1"] = true
+	s.until(30, finished)
+	assert.Equal(t, 1, strings.Count(strings.Join(s.log, "\n"), "Upgrade w1"), "%v", s.log)
+}
+
+func TestPullInFlightIsNotReissued(t *testing.T) {
+	in := upgradeInput("w1", "w2")
+	var d Decision
+	for range 5 {
+		d = Decide(in)
+		in.Status = *d.Status.DeepCopy()
+		if slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Type == ActionPullInstaller }) {
+			break
+		}
+	}
+	require.Equal(t, 2, len(slices.DeleteFunc(slices.Clone(d.Actions), func(a Action) bool { return a.Type != ActionPullInstaller })))
+	in.InFlight = map[string][]ActionType{"w1": {ActionPullInstaller}, "w2": {ActionPullInstaller}}
+
+	for range 10 {
+		in.Now = in.Now.Add(applyRetryDelay)
+		d = Decide(in)
+		assert.Empty(t, d.Actions)
+		in.Status = *d.Status.DeepCopy()
+	}
+	for _, n := range d.Status.Nodes {
+		assert.Equal(t, int32(1), n.Upgrade.PullAttempts, n.Name)
+	}
+	assert.Contains(t, nodeMessage(d, "w1"), "pulling the Talos installer on w1, w2")
+}
+
+func TestUpgradeInterruptedAfterTheRebootTimeoutIsRepeated(t *testing.T) {
+	s := newSim(t, upgradeInput("w1"))
+	s.until(30, phaseIs("w1", upgrading))
+	n := s.node("w1")
+	la := *n.LastAction
+	la.Acknowledged = false
+	n.LastAction = &la
+	s.installed["w1"] = false
+	// The install ran for longer than the reboot timeout, then the
+	// controller restarted: nothing runs any more.
+	s.in.Now = n.PhaseStartTime.Add(defaultRebootTimeout + time.Minute)
+
+	d := Decide(s.in)
+	require.Len(t, d.Actions, 1)
+	assert.Equal(t, ActionUpgrade, d.Actions[0].Type)
+	assert.Equal(t, int32(2), d.Status.Nodes[0].LastAction.Attempt)
+
+	// A node that does not answer cannot be installed again, and fails.
+	o := s.in.Nodes["w1"]
+	o.TalosReachable = false
+	s.in.Nodes["w1"] = o
+	d = Decide(s.in)
+	assert.Equal(t, failed, nodePhase(d, "w1"))
+	assert.Contains(t, nodeMessage(d, "w1"), "not installed within")
+}
