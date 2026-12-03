@@ -9,10 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
+	"github.com/containdk/talos-machineconfig-controller/internal/runner"
 )
 
 func TestReplicaIdentityIsPerProcess(t *testing.T) {
@@ -135,4 +138,24 @@ func TestOpenHandover(t *testing.T) {
 			assert.Equal(t, tt.want, got != nil)
 		})
 	}
+}
+
+// A set whose Talos call runs in this process is busy as well: giving up
+// leadership would cancel the call.
+func TestReplicaInputNamesSetsWithOperationsRunning(t *testing.T) {
+	f := newFixture(t)
+	f.r.Replica = &Replica{Identity: "a_1", Pod: "a", Node: "cp1", Namespace: f.ns, Client: k8sClient, Reader: k8sClient, LeaseDuration: 15 * time.Second}
+	f.createSet("other", func(s *v1alpha1.MachineConfigSet) { s.Spec.ClusterRef.Name = "c2" })
+	f.r.init()
+	otherKey := types.NamespacedName{Namespace: f.ns, Name: "other"}
+	require.NoError(t, f.r.Runner.Run(runner.Key{Set: otherKey, Node: "x1", Action: string(rollout.ActionPullInstaller), Intent: "1/1"},
+		runner.Op{Run: func(ctx context.Context, _ func(string)) error { <-ctx.Done(); return ctx.Err() }}))
+	t.Cleanup(func() { f.r.Runner.CancelSet(otherKey) })
+
+	f.mustReconcile()
+	assert.Contains(t, f.decide.last().Replica.Busy, f.ns+"/other")
+
+	f.r.Runner.CancelSet(otherKey)
+	f.mustReconcile()
+	assert.NotContains(t, f.decide.last().Replica.Busy, f.ns+"/other")
 }

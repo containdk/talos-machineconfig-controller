@@ -229,7 +229,8 @@ type Replica struct {
 	// Standbys are the identities of the other running replicas on another
 	// node than Cluster.ControllerNode.
 	Standbys []string
-	// Busy names other MachineConfigSets with a node in a disruptive phase.
+	// Busy names other MachineConfigSets with a node in a disruptive phase,
+	// or with a Talos call running in this process.
 	// The replica does not hand over while there is one, so its successor
 	// never takes over a disruptive step it did not see start.
 	Busy []string

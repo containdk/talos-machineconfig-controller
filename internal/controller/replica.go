@@ -301,11 +301,8 @@ func (r *MachineConfigSetReconciler) busySets(ctx context.Context, set *v1alpha1
 		if o.Namespace == set.Namespace && o.Name == set.Name {
 			continue
 		}
-		for _, n := range o.Status.Nodes {
-			if rollout.Disruptive(n.Phase) {
-				out = append(out, o.Namespace+"/"+o.Name)
-				break
-			}
+		if busy(o) || r.operationsRunning(client.ObjectKeyFromObject(o)) {
+			out = append(out, o.Namespace+"/"+o.Name)
 		}
 	}
 	return out, nil
@@ -347,4 +344,28 @@ func (r *MachineConfigSetReconciler) stepDown(ctx context.Context) error {
 	ctrl.LoggerFrom(ctx).Info("giving up leadership for a handover", "replica", r.Replica.Identity)
 	r.Replica.StepDown()
 	return nil
+}
+
+// busy reports whether the set has a node in a disruptive phase.
+func busy(set *v1alpha1.MachineConfigSet) bool {
+	for _, n := range set.Status.Nodes {
+		if rollout.Disruptive(n.Phase) {
+			return true
+		}
+	}
+	return false
+}
+
+// operationsRunning reports whether this process runs a Talos call for the
+// set. A handover ends the process, which cancels the call.
+func (r *MachineConfigSetReconciler) operationsRunning(key types.NamespacedName) bool {
+	if r.Runner == nil {
+		return false
+	}
+	for _, st := range r.Runner.List(key) {
+		if !st.Done {
+			return true
+		}
+	}
+	return false
 }

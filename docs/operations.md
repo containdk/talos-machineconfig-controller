@@ -442,8 +442,8 @@ Three outcomes need an operator:
 - The node pauses with reason `ControllerNode` and a message that no other replica runs on another node.
   Make the second replica schedulable: it needs a node other than the leader's.
   The rollout continues by itself once that replica runs.
-- The node waits with a message naming other sets mid-disruption.
-  The leader does not hand over while another set drains or reboots a node; it continues once they finish.
+- The node waits with a message naming other sets mid-disruption, or nodes with Talos calls in flight.
+  The leader does not hand over while another set drains or reboots a node, or while it pulls or installs a Talos installer for any set; it continues once they finish.
 - The rollout is held with reason `HandoverUnverified`.
   The replica that took over was not one of the recorded successors, or took leadership after the deadline, so the handover may have been interrupted by an outage.
   When no successor took over by the deadline, this is the leader's own restarted process.
