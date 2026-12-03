@@ -6,7 +6,8 @@ Treat every change as one that can reboot or misconfigure a production node.
 
 [docs/plan.md][plan] is the agreed design.
 Read it, and [docs/architecture.md][architecture], before changing behaviour.
-[CONTRIBUTING.md][contributing] holds the rules for every contributor; this file adds what an agent needs.
+[CONTRIBUTING.md][contributing] holds the rules for every contributor; this file repeats the ones an agent needs and adds its own.
+No rule here depends on a file outside this repository.
 
 ## 1. Layout
 
@@ -14,7 +15,7 @@ Read it, and [docs/architecture.md][architecture], before changing behaviour.
 | :--- | :--- |
 | `api/v1alpha1/` | `TalosCluster` and `MachineConfigSet`. `zz_generated.deepcopy.go` is generated. |
 | `cmd/controller/` | The controller binary. |
-| `cmd/compose/` | The composer binary that the Tekton task runs. |
+| `cmd/compose/` | The `compose` command, which writes the configuration layout from Talos patches. |
 | `pkg/machineconfig/` | The contract: layout, token grammar, secret field paths, tokenization, resolution, composition. |
 | `internal/controller/` | The reconcilers. They observe, call `rollout.Decide`, persist status, then execute actions. |
 | `internal/rollout/` | `Decide`: the pure rollout state machine. |
@@ -39,19 +40,27 @@ A change to its exported API, the on-disk layout, the token grammar or the list 
 
 ## 3. Commits and pull requests
 
-- Use conventional commit subjects, and write titles and bodies, as [CONTRIBUTING.md][contributing] section 6 describes. The subjects decide the release number.
+- Use conventional commit subjects: `feat`, `fix`, `docs`, `test`, `refactor` or `chore`, with an optional scope. Mark a breaking change with `!` before the colon. The subjects decide the release number: `!` bumps the major version, `feat` the minor, anything else the patch.
+- Choose the type for what the change does to users of the controller, not for how much work it was.
+- Write the title in the imperative, in about 70 characters, with one idea per title.
+- Open a pull request body with one to three plain sentences on what changes and why, then `Changes`, `Why` and `Testing`. Under `Testing`, list the commands that ran and what they showed.
 - Every change ends in a pull request. Approving and merging is a human task; never do either.
-- Update `docs/` in the same change as the code. Record implementation choices in [docs/decisions.md][decisions].
+- Work on a branch from `origin/main`. Rebase only your own branches, and push with `--force-with-lease`.
+- Update `docs/` in the same change as the code. Record implementation choices in [docs/decisions.md][decisions]; add a new entry at the end, and mark an entry it replaces as superseded instead of rewriting it.
+- Write documentation in plain US English, one sentence per line, without promotional adjectives.
+- Never write a real secret, machine configuration, host name, address or internal issue key into the repository, a commit, an issue or a pull request.
 
 ## 4. Code comments
 
 Comment only why: a Talos or Kubernetes constraint, a safety reason, or a trap.
 Do not restate the code or narrate its steps.
 Doc comments say what the thing does in one sentence.
+Fix or delete a comment that a change makes stale.
+Do not name internal issues, sites or people in a comment.
 
 ## 5. Testing
 
-- Use `github.com/stretchr/testify/assert` and `require`. Pass the expected value before the actual one, and compare a nil slice or map with `assert.Nil` or `assert.Empty`, because `Equal` compares types strictly.
+- Use `github.com/stretchr/testify/assert` and `require`. Pass the expected value before the actual one, and compare a nil slice or map with `assert.Nil` or `assert.Empty`, because `Equal` compares types strictly. Use `require` when the test cannot go on after a failed check.
 - Run `make test`. It runs every package with `-race` against envtest for Kubernetes 1.37.
 - Run `make test-e2e` after a change to how the controller talks to Talos or Kubernetes. envtest runs as cluster admin and fakes Talos, so RBAC, cache scope and real Talos behaviour show up only there. `test/e2e/README.md` covers the Docker and QEMU provisioners.
 - Test `rollout.Decide` with table-driven unit tests. It needs no fakes.
@@ -72,7 +81,8 @@ A change that breaks one of them needs a decision in [docs/decisions.md][decisio
 - Persist status before executing actions, and keep every action safe to repeat.
 - Never force-delete a pod. Drain through the Eviction API only.
 - Uncordon only a node the controller cordoned.
-- Never reboot the node the controller runs on, or the control-plane node of a single control-plane Management Cluster.
+- Never reboot the node the controller runs on, or the only control-plane node of the cluster it runs in.
+- A Talos upgrade needs the same approval and gates as a reboot. Never upgrade to an older version.
 
 [architecture]: docs/architecture.md
 [contributing]: CONTRIBUTING.md
