@@ -43,7 +43,7 @@ func withUpgrade(phase v1alpha1.NodePhase, last rollout.ActionType, actions ...r
 	return func(in rollout.Input) rollout.Decision {
 		d := progressing(actions...)(in)
 		for i := range d.Status.Nodes {
-			d.Status.Nodes[i].Upgrade = &v1alpha1.UpgradeStatus{From: "v1.14.5", To: "v1.14.7", PullAttempts: 1}
+			d.Status.Nodes[i].Upgrade = &v1alpha1.UpgradeStatus{From: "v1.14.5", To: "v1.14.7", PullAttempts: 1, PullIssuedAt: &metav1.Time{Time: in.Now}}
 		}
 		d.Status.Nodes[1].Phase = phase
 		if last != "" {
@@ -61,7 +61,8 @@ func TestPullInstaller(t *testing.T) {
 			rollout.Action{Type: rollout.ActionPullInstaller, Node: "w1"})
 
 		f.mustReconcile()
-		assert.Equal(t, []string{"PullImage 10.0.0.1 " + testInstallerPinned, "PullImage 10.0.0.2 " + testInstallerPinned}, f.talos.callLog())
+		f.finishOperations()
+		assert.ElementsMatch(t, []string{"PullImage 10.0.0.1 " + testInstallerPinned, "PullImage 10.0.0.2 " + testInstallerPinned}, f.talos.callLog())
 		set := f.get(setName)
 		for _, name := range []string{"cp1", "w1"} {
 			u := nodeStatus(set, name).Upgrade
@@ -79,6 +80,7 @@ func TestPullInstaller(t *testing.T) {
 			rollout.Action{Type: rollout.ActionPullInstaller, Node: "w1"})
 
 		f.mustReconcile()
+		f.finishOperations()
 		assert.Contains(t, f.talos.callLog(), "PullImage 10.0.0.2 "+testInstallerPinned)
 		set := f.get(setName)
 		assert.False(t, nodeStatus(set, "cp1").Upgrade.Pulled)
@@ -146,6 +148,7 @@ func TestUpgradeAction(t *testing.T) {
 		f.decide.answer = withUpgrade(v1alpha1.NodeUpgrading, rollout.ActionUpgrade, rollout.Action{Type: rollout.ActionUpgrade, Node: "w1"})
 
 		f.mustReconcile()
+		f.finishOperations()
 		assert.Equal(t, []string{"PullImage 10.0.0.2 " + testInstallerPinned, "Upgrade 10.0.0.2 " + testInstallerPinned}, f.talos.callLog())
 		assert.Equal(t, "v1.14.7", f.talos.node(workerAddr).installed)
 		la := nodeStatus(f.get(setName), "w1").LastAction
@@ -160,6 +163,7 @@ func TestUpgradeAction(t *testing.T) {
 		f.decide.answer = withUpgrade(v1alpha1.NodeUpgrading, rollout.ActionUpgrade, rollout.Action{Type: rollout.ActionUpgrade, Node: "w1"})
 
 		f.mustReconcile()
+		f.finishOperations()
 		la := nodeStatus(f.get(setName), "w1").LastAction
 		require.NotNil(t, la)
 		assert.False(t, la.Acknowledged)
@@ -173,6 +177,7 @@ func TestUpgradeAction(t *testing.T) {
 		f.decide.answer = withUpgrade(v1alpha1.NodeUpgrading, rollout.ActionUpgrade, rollout.Action{Type: rollout.ActionUpgrade, Node: "w1"})
 
 		f.mustReconcile()
+		f.finishOperations()
 		la := nodeStatus(f.get(setName), "w1").LastAction
 		require.NotNil(t, la)
 		assert.False(t, la.Rejected)

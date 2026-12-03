@@ -75,6 +75,9 @@ func (d *decider) pullInstallers(cur *v1alpha1.NodeStatus) bool {
 		switch {
 		case u.Pulled:
 			continue
+		case d.inFlight(n.Name, ActionPullInstaller):
+			waiting = append(waiting, n.Name)
+			continue
 		case u.PullIssuedAt != nil && d.since(u.PullIssuedAt) < applyRetryDelay:
 			// In flight, not recorded yet, or failed and not due again.
 			waiting = append(waiting, n.Name)
@@ -130,6 +133,11 @@ func (d *decider) refusedUpgrade(cur *v1alpha1.NodeStatus) (reason, msg string) 
 	return "", ""
 }
 
+// inFlight reports whether the controller still runs the operation for the node.
+func (d *decider) inFlight(node string, t ActionType) bool {
+	return slices.Contains(d.in.InFlight[node], t)
+}
+
 // upgrading installs the new Talos version into the inactive boot slot of a
 // drained node, then reboots it through the same gates as a staged
 // configuration. The installer's own failure is final: Talos reports it as a
@@ -146,13 +154,24 @@ func (d *decider) upgrading(n *v1alpha1.NodeStatus) bool {
 			d.setMessage(n, fmt.Sprintf("installing Talos %s into the inactive boot slot", u.To))
 			d.requeue = requeueFast
 			return false
+		case d.inFlight(n.Name, ActionUpgrade):
+			// Pull and install take longer than the retry delay, and the
+			// reboot timeout counts from the drain; neither applies while
+			// the call runs.
+			d.setMessage(n, fmt.Sprintf("installing Talos %s into the inactive boot slot", u.To))
+			d.requeue = requeueFast
+			return false
 		case last.Acknowledged:
 			u.Installed = true
 		case last.Rejected:
 			return d.fail(n, fmt.Sprintf("the Talos %s installer failed: %s", u.To, last.Error))
-		case d.since(n.PhaseStartTime) >= d.t.rebootTimeout:
-			return d.fail(n, fmt.Sprintf("Talos %s not installed within %s", u.To, d.t.rebootTimeout))
 		case !ok || d.since(&last.IssuedAt) < applyRetryDelay:
+			// The timeout counts only while no attempt can be made: an
+			// install interrupted by a restart after a long run is
+			// repeated, within the attempts, rather than failed.
+			if d.since(n.PhaseStartTime) >= d.t.rebootTimeout {
+				return d.fail(n, fmt.Sprintf("Talos %s not installed within %s", u.To, d.t.rebootTimeout))
+			}
 			d.setMessage(n, fmt.Sprintf("installing Talos %s into the inactive boot slot", u.To))
 			d.requeue = requeueFast
 			return false

@@ -20,14 +20,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 	"github.com/containdk/talos-machineconfig-controller/internal/diff"
 	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
 	"github.com/containdk/talos-machineconfig-controller/internal/kubeupgrade"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
+	"github.com/containdk/talos-machineconfig-controller/internal/runner"
 	"github.com/containdk/talos-machineconfig-controller/internal/source"
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
 	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
@@ -115,10 +118,21 @@ type MachineConfigSetReconciler struct {
 	LeaseDuration time.Duration
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Runner runs installer pulls and installs outside the reconcile.
+	// Defaults to a new one with Clock; SetupWithManager adds it to the
+	// manager, which stops it with the reconcilers.
+	Runner *runner.Runner
+	// Clock drives the lease heartbeats of the default Runner. Defaults to
+	// the real clock.
+	Clock clock.WithTicker
 
 	initOnce sync.Once
 	clients  clientCache
 	leases   *leaseManager
+	// operationDone queues a reconcile of a set whose operation returned.
+	operationDone chan event.GenericEvent
+	// busyRetry defaults to defaultBusyRetry.
+	busyRetry time.Duration
 
 	mu sync.Mutex
 	// drains holds the last drain step result per node. It is lost on restart,
@@ -173,6 +187,16 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.LeaseDuration == 0 {
 			r.LeaseDuration = DefaultLeaseDuration
+		}
+		if r.Clock == nil {
+			r.Clock = clock.RealClock{}
+		}
+		if r.busyRetry == 0 {
+			r.busyRetry = defaultBusyRetry
+		}
+		r.operationDone = make(chan event.GenericEvent, 128)
+		if r.Runner == nil {
+			r.Runner = runner.New(runner.WithClock(r.Clock), runner.WithOnDone(r.queueOperationDone))
 		}
 		r.leases = &leaseManager{client: r.Client, reader: r.APIReader, namespace: r.ControllerNamespace, duration: r.LeaseDuration, now: r.Now}
 		r.drains = map[nodeKey]kubernetes.DrainResult{}
@@ -251,6 +275,9 @@ func (r *MachineConfigSetReconciler) Reconcile(ctx context.Context, req ctrl.Req
 func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha1.MachineConfigSet) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	setKey := client.ObjectKeyFromObject(set)
+	if err := r.recordOperations(ctx, set); err != nil {
+		return ctrl.Result{}, err
+	}
 	interval := set.Spec.Interval.Duration
 	if interval <= 0 {
 		interval = defaultInterval
@@ -322,6 +349,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Desired:         ds.Desired,
 		Nodes:           obs.Nodes,
 		Cluster:         obs.Cluster,
+		InFlight:        r.inFlight(set),
 	})
 
 	actions := decision.Actions
@@ -343,6 +371,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	}
 	setCondition(set, v1alpha1.ConditionSourceReady, metav1.ConditionTrue, sourceReason, sourceMsg)
 	r.annotateNodes(setKey, set, obs)
+	r.annotateOperations(setKey, set)
 	if pins && set.Status.Rollout != nil {
 		// The name is recorded before Save runs. After a crash between the two,
 		// Load reports it missing and the snapshot is re-pinned from the same revision.
@@ -365,7 +394,12 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	run := &actionRun{r: r, set: set, setKey: setKey, cluster: &tc, ds: ds, obs: obs, prevSnapshot: prevSnapshot}
 	for _, a := range actions {
 		log.Info("executing action", "action", a.Type, "node", a.Node)
-		if err := run.execute(ctx, a); err != nil {
+		err := run.execute(ctx, a)
+		if errors.Is(err, errStarted) {
+			// The result is recorded by the reconcile after it returns.
+			continue
+		}
+		if err != nil {
 			msg := fmt.Sprintf("%s failed: %v", a.Type, err)
 			if a.Node != "" {
 				msg = fmt.Sprintf("%s on %s failed: %v", a.Type, a.Node, err)
@@ -628,6 +662,7 @@ func (r *MachineConfigSetReconciler) annotateNodes(setKey types.NamespacedName, 
 }
 
 func (r *MachineConfigSetReconciler) forgetSet(key types.NamespacedName) {
+	r.Runner.CancelSet(key)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k := range r.drains {

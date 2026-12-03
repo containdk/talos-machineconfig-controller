@@ -121,6 +121,11 @@ func newFixture(t *testing.T) *fixture {
 		ControllerNodeName:  "cp1",
 		Now:                 f.clock,
 	}
+	t.Cleanup(func() {
+		if f.r.Runner != nil {
+			f.r.Runner.Stop()
+		}
+	})
 	return f
 }
 
@@ -163,6 +168,29 @@ func (f *fixture) reconcile() (ctrl.Result, error) {
 
 func (f *fixture) reconcileSet(name string) (ctrl.Result, error) {
 	return f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: f.ns, Name: name}})
+}
+
+// settleOperations waits until no operation of the set runs any more.
+func (f *fixture) settleOperations() {
+	f.t.Helper()
+	key := client.ObjectKey{Namespace: f.ns, Name: setName}
+	require.Eventually(f.t, func() bool {
+		for _, st := range f.r.Runner.List(key) {
+			if !st.Done {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, time.Millisecond)
+}
+
+// finishOperations waits for the set's operations, then reconciles once with
+// a Decide that changes nothing, so their results land in status.
+func (f *fixture) finishOperations() {
+	f.t.Helper()
+	f.settleOperations()
+	f.decide.answer = nil
+	f.mustReconcile()
 }
 
 func (f *fixture) mustReconcile() ctrl.Result {

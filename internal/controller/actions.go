@@ -7,12 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 	"github.com/containdk/talos-machineconfig-controller/internal/imageref"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
+	"github.com/containdk/talos-machineconfig-controller/internal/runner"
 	"github.com/containdk/talos-machineconfig-controller/internal/source"
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
 )
@@ -139,11 +142,19 @@ func (a *actionRun) apply(ctx context.Context, node string, mode talos.ApplyMode
 }
 
 // Talos pulls and installs within the call, so these run far longer than
-// DefaultCallTimeout. The installer image is a few hundred megabytes.
+// DefaultCallTimeout. The installer image is a few hundred megabytes. Both
+// run in the operation runner, never in the reconcile.
 const (
 	pullTimeout    = 10 * time.Minute
 	upgradeTimeout = 15 * time.Minute
+	// defaultBusyRetry is how long an install waits before it asks again
+	// when Talos reports one already running, as after a restart mid-install.
+	defaultBusyRetry = 10 * time.Second
 )
+
+// errStarted reports that an action was handed to the operation runner. It
+// is not a failure: the result is recorded in a later reconcile.
+var errStarted = errors.New("started in the operation runner")
 
 // installer returns the reference to pull and install the node's installer
 // by, repository@digest, and the address to reach the node at.
@@ -177,44 +188,107 @@ func installerRef(image string) (string, error) {
 	return ref, nil
 }
 
-// pullInstaller pulls the node's installer ahead of the rollout's first
-// drain. The outcome goes to the node's upgrade status, not LastAction, since
-// it runs for nodes other than the one in progress.
+// pullInstaller starts the pull of the node's installer ahead of the
+// rollout's first drain. The outcome goes to the node's upgrade status, not
+// LastAction, since it runs for nodes other than the one in progress.
 func (a *actionRun) pullInstaller(ctx context.Context, node string) error {
 	image, addr, err := a.installer(node)
 	if err == nil {
-		pctx, cancel := context.WithTimeout(ctx, pullTimeout)
-		err = a.obs.Talos.PullImage(pctx, addr, image)
-		cancel()
+		err = a.start(ctx, rollout.ActionPullInstaller, node, func(ctx context.Context, tcl talos.Client, _ func(string)) error {
+			ctx, cancel := context.WithTimeout(ctx, pullTimeout)
+			defer cancel()
+			return tcl.PullImage(ctx, addr, image)
+		})
 	}
-	a.r.recordPull(ctx, a.set, node, err)
-	if err == nil {
-		ctrl.LoggerFrom(ctx).Info("pulled the Talos installer", "node", node)
+	if err != nil {
+		a.r.recordPull(ctx, a.set, node, err)
+		return err
 	}
-	return err
+	return errStarted
 }
 
-// upgrade installs the new Talos version into the inactive boot slot. It
-// pulls first: LifecycleService.Upgrade does not pull, and the image pulled
-// before the drain may have been garbage-collected since.
+// upgrade starts the install of the new Talos version into the inactive boot
+// slot. It pulls first: LifecycleService.Upgrade does not pull, and the image
+// pulled before the drain may have been garbage-collected since.
 func (a *actionRun) upgrade(ctx context.Context, node string) error {
 	image, addr, err := a.installer(node)
 	if err != nil {
 		return err
 	}
-	pctx, cancel := context.WithTimeout(ctx, pullTimeout)
-	err = a.obs.Talos.PullImage(pctx, addr, image)
-	cancel()
+	busyRetry := a.r.busyRetry
+	err = a.start(ctx, rollout.ActionUpgrade, node, func(ctx context.Context, tcl talos.Client, report func(string)) error {
+		pctx, cancel := context.WithTimeout(talos.WithProgress(ctx, func(line string) { report("pulling the installer: " + line) }), pullTimeout)
+		err := tcl.PullImage(pctx, addr, image)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("pulling the installer: %w", err)
+		}
+		uctx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+		defer cancel()
+		for {
+			err := tcl.Upgrade(uctx, addr, image)
+			if !installRunning(err) {
+				return err
+			}
+			// An install this controller started before a restart or a
+			// leadership change may still run on the node. Starting
+			// another would be refused, and counting the refusal as an
+			// attempt could fail a node whose install is fine.
+			report("waiting for an install already running on the node")
+			select {
+			case <-uctx.Done():
+				return err
+			case <-time.After(busyRetry):
+			}
+		}
+	})
 	if err != nil {
-		return fmt.Errorf("pulling the installer: %w", err)
-	}
-	uctx, cancel := context.WithTimeout(ctx, upgradeTimeout)
-	defer cancel()
-	if err := a.obs.Talos.Upgrade(uctx, addr, image); err != nil {
 		return err
 	}
-	ctrl.LoggerFrom(ctx).Info("installed the Talos upgrade into the inactive boot slot", "node", node)
-	return nil
+	return errStarted
+}
+
+// installRunning reports whether Talos refused an install because another
+// one runs on the node.
+func installRunning(err error) bool {
+	if err == nil {
+		return false
+	}
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.FailedPrecondition && strings.Contains(st.Message(), "already in progress")
+}
+
+// start hands a long Talos call to the operation runner under the intent
+// Decide persisted for it. The call runs with the logger of this reconcile
+// and the Talos client it observed with, renews the set's disruption lease
+// while it runs, and reports the progress Talos streams.
+func (a *actionRun) start(ctx context.Context, action rollout.ActionType, node string, call func(context.Context, talos.Client, func(string)) error) error {
+	intent, ok := operationIntent(a.set, action, node)
+	if !ok {
+		return fmt.Errorf("no %s intent recorded for node %s", action, node)
+	}
+	log := ctrl.LoggerFrom(ctx).WithValues("node", node, "action", action)
+	tcl, leases := a.obs.Talos, a.r.leases
+	cluster, holder := a.cluster.Name, holderIdentity(a.set)
+	key := runner.Key{Set: a.setKey, Node: node, Action: string(action), Intent: intent}
+	return a.r.Runner.Run(key, runner.Op{
+		Run: func(ctx context.Context, progress func(string)) error {
+			ctx = ctrl.LoggerInto(ctx, log)
+			return call(talos.WithProgress(ctx, progress), tcl, progress)
+		},
+		// A reconcile renews the lease too, but one that keeps failing,
+		// such as on an unreachable Kubernetes API, must not let the lease
+		// run out under a drained node while its install runs.
+		Heartbeat: func(ctx context.Context) {
+			held, err := leases.holds(ctx, cluster, holder)
+			if err != nil {
+				log.Error(err, "renewing the disruption lease during the operation")
+				return
+			}
+			log.V(1).Info("disruption lease heartbeat", "held", held)
+		},
+		HeartbeatEvery: a.r.LeaseDuration / 3,
+	})
 }
 
 // etcdForfeitTimeout bounds the leadership handover before a reboot.

@@ -457,6 +457,28 @@ spec:
                       type: string
                     name:
                       type: string
+                    operation:
+                      description: |-
+                        Operation is the long Talos call the controller runs for this node
+                        right now, such as an installer pull or an install, if any.
+                      properties:
+                        progress:
+                          description: Progress is the last progress Talos streamed,
+                            without configuration content.
+                          maxLength: 256
+                          type: string
+                        startedAt:
+                          description: StartedAt is when the running controller started
+                            the call.
+                          format: date-time
+                          type: string
+                        type:
+                          description: Type is PullInstaller or Upgrade.
+                          type: string
+                      required:
+                      - startedAt
+                      - type
+                      type: object
                     persistedInSync:
                       description: |-
                         PersistedInSync is true when the configuration the node would boot with
