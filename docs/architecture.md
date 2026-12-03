@@ -81,6 +81,7 @@ The Talos actions are recorded in the node's `lastAction` before they run, and a
 Each runs under the intent `Decide` persisted for it, and its result is written into status only against that intent, by the reconcile the runner queues when the call returns.
 While a call runs, `Decide` sees it in `InFlight` and neither issues it again nor times it out, and `status.nodes[].operation` shows it with the last progress Talos streamed.
 After a restart the call is gone, and `Decide` repeats it from the unacknowledged intent, which is safe for a pull and for an install into the inactive slot.
+An install runs on a node in `Upgrading`, so the process that takes over holds the rollout with `TakeoverUnverified` first, [decisions.md][decisions] entry 38, and repeats the install only after a resume.
 
 ### 5.1. The two Talos slots
 
