@@ -106,6 +106,18 @@ The run never touches `~/.kube/config` or `~/.talos/config`.
 It holds no secret, so CI uploads it as an artifact.
 The rest of the work directory holds the throwaway cluster's secrets bundle, talosconfig and kubeconfig.
 
+A run that is interrupted, or kept with `E2E_KEEP`, leaves its cluster, VMs, helper containers and work directory behind.
+A QEMU VM or network helper left running keeps the subnet's addresses, and the next cluster on that subnet then fails to bootstrap with TLS or connection errors.
+`make test-e2e-clean` removes all of it, from every earlier run:
+
+```bash
+make test-e2e-clean DRY_RUN=1   # list what would be removed
+make test-e2e-clean
+```
+
+It asks for sudo, because QEMU runs as root, and refuses to start while an `e2e.test` process is running.
+It removes only work directories named `tmc-e2e-*` in the temporary directories; a directory given as `E2E_WORKDIR` stays.
+
 ## 6. CI
 
 `.github/workflows/e2e.yaml` runs the Docker job on every pull request and push to `main` that changes Go code, the module files, the `Dockerfile`, the `Makefile`, `config/`, the test harness or the workflow.

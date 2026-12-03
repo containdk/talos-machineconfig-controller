@@ -128,7 +128,8 @@ func (e *environment) startHelpers(ctx context.Context) error {
 		}},
 	}
 	for _, h := range helpers {
-		args := append([]string{"run", "-d", "--name", h.name}, h.args...)
+		// make test-e2e-clean finds the helpers of a run that died by this label.
+		args := append([]string{"run", "-d", "--name", h.name, "--label", "talos-machineconfig-controller.e2e=true"}, h.args...)
 		if _, err := command(ctx, nil, "docker", args...); err != nil {
 			return err
 		}
