@@ -704,6 +704,59 @@ A node that is `Held`, entry 29, or in `Maintenance`, entry 30, takes no part in
 A control plane in maintenance mode runs no API server, so the check before a step moves a controller manager, scheduler or kubelet skips it, as it skips a control plane not yet installed.
 A held control plane is not skipped by that check: while it runs an older API server, the steps after `APIServer` wait until the hold is removed.
 
+## 32. An approval applies to one run, and the nodes record its use
+
+**Context.**
+An approval names a rollout digest, entry 5.
+A rollout that completes and later becomes due again with the same digest, as after drift or a node rebuilt from an older configuration, matched the approval still in Git and rebooted the nodes again without anyone deciding so.
+The record that an approval was used cannot live only in the `MachineConfigSet` status either.
+When the etcd of the cluster the controller runs in is restored to a snapshot taken before the approval was used, the status forgets the use, the approval is still in Git, and a restarted controller would start the run again.
+On the Management Cluster that manages itself, the target cluster's Kubernetes API is backed by that same etcd, so it is no better a place.
+
+**Decision.**
+`spec.rollout.approvedReboot` takes an optional `id` beside the digest, and the break-glass annotation takes `<digest>/<id>`.
+An approval is the pair, and it applies to one run of its rollout.
+
+Right before the first step an approval admits on a node, once every other gate has passed, `Decide` claims the approval for the run in `status.rollout.approval`: the digest, the ID and a run identifier taken from the time of the claim.
+The run is named at the claim, not at the rollout's start, so a status restored from after the start but before the use does not match a record written later.
+Before the controller runs any action that needs the approval on a node, it writes the claim to that node's META partition, key `0x0e`, the third key Talos reserves for users, and it stops when the write fails.
+Those actions are the cordon, the drain steps, the staged apply, the Talos upgrade and the reboot, and the try and commit of a Kubernetes upgrade step.
+An action that needs the approval and finds no claim in status is refused.
+The first write also goes, best effort, to every other node that answers, so the record outlives the loss of some of them.
+
+While an approval names the digest the nodes are compared with, the controller reads the key on every node and passes the records to `Decide`.
+An approval that a node records as used by a run other than the claim in status is not an approval: the node waits in `AwaitingApproval`, and `ApprovalRequired` has the reason `ApprovalUsed` and names the run and the node.
+An approval with a new ID approves the run.
+
+The value is a header line and at most eight records, newest first, one per line: the digest, the run and the ID.
+A value without the header, or with a line the controller cannot parse, belongs to someone else.
+The controller never overwrites it, and the node pauses with the reason `ApprovalRecordUnavailable`.
+
+**Consequences.**
+A completed rollout that becomes due again asks for a new approval, which closes the drift item of [plan.md][plan] section 17.
+After an etcd restore to before the use, the records on the nodes still show the approval as used, and the restarted controller waits for a new one.
+META is a partition on each node's disk, apart from etcd and from the `STATE` partition, and an upgrade or a reboot keeps it.
+On the Management Cluster that manages itself this holds the same way: an etcd restore does not touch the META partitions of its control planes.
+The record needs no new infrastructure, credential or RBAC: META is written over the Talos API with the `os:admin` credential the controller already holds.
+An approval without an ID keeps working for the first run of a digest, so existing manifests need no change.
+A resume continues the same run under its claim, without a new approval.
+
+The residual risks:
+
+- A restore to a snapshot taken after the claim brings back the claim, so that run continues under its approval.
+  Only nodes that still differ are touched; a node the run finished is in sync and takes no part.
+- The use is lost when every node that records it is reset with its META partition wiped, reinstalled, or replaced, or does not answer while the controller looks.
+  After a rebuild of a cluster from scratch, remove the approvals from Git before the controller reconciles it.
+- Anyone with `os:admin` can delete the key, and could reboot the nodes directly as well.
+- Only the newest eight records stay, so an approval of a digest last used nine approvals ago is not recognised as used.
+- On Talos in Docker there is no META partition, so a rollout there cannot use an approval; the end-to-end tests stop short of that path on Docker anyway.
+
+Alternatives not taken:
+an approval that names the rollout's start or the status generation, which a restored status carries too;
+a record in the target cluster's Kubernetes API, which on the self-managed Management Cluster is the restored etcd;
+a write-back to Git, which needs a write credential and a pipeline;
+and an expiry time on the approval, which narrows the window but does not close it.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md

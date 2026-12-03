@@ -91,6 +91,8 @@ func (d *decider) setConditions() {
 	case never && !kube:
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, ReasonRebootDisabled,
 			"approval has no effect while rebootPolicy is Never")
+	case d.in.ApprovedDigest == r.Digest && d.usedMessage() != "":
+		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionTrue, ReasonApprovalUsed, d.usedMessage())
 	case d.in.ApprovedDigest != r.Digest:
 		var what []string
 		if kube {

@@ -156,6 +156,9 @@ type fakeTalosNode struct {
 	installed string
 	// upgradeErr fails the node's next Upgrade.
 	upgradeErr error
+	// meta is the node's META partition. Nothing in a test's Kubernetes
+	// state, status included, resets it, as an etcd restore does not.
+	meta map[uint8]string
 }
 
 // fakeVersion returns the version named by a "talos=vX.Y.Z" word in the
@@ -243,6 +246,7 @@ type fakeTalos struct {
 	news     int
 	// maintenanceProbes counts MaintenanceMode calls.
 	maintenanceProbes int
+	metaWrites        int
 	closed            int
 	// newErr fails New, as when the cluster's talosconfig cannot be used.
 	newErr error
@@ -551,6 +555,47 @@ func (c *fakeTalosClient) MaintenanceMode(_ context.Context, addr string) (bool,
 	}
 	c.f.maintenanceProbes++
 	return n.maintenance, nil
+}
+
+// opWriteMeta is the operation a WriteMeta failure is injected for. META
+// writes are kept out of the call log, which tests read as the list of
+// configuration writes and reboots.
+const opWriteMeta = "WriteMeta"
+
+func (c *fakeTalosClient) MetaValue(_ context.Context, addr string, key uint8) (string, bool, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	n, err := c.node(addr)
+	if err != nil {
+		return "", false, err
+	}
+	v, ok := n.meta[key]
+	return v, ok, nil
+}
+
+func (c *fakeTalosClient) WriteMeta(_ context.Context, addr string, key uint8, value []byte) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	if err := c.f.opErr[opWriteMeta]; err != nil {
+		return err
+	}
+	n, err := c.node(addr)
+	if err != nil {
+		return err
+	}
+	if n.meta == nil {
+		n.meta = map[uint8]string{}
+	}
+	n.meta[key] = string(value)
+	c.f.metaWrites++
+	return nil
+}
+
+// metaValue returns the node's META value of key.
+func (f *fakeTalos) metaValue(addr string, key uint8) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nodes[addr].meta[key]
 }
 
 func (c *fakeTalosClient) Close() error {

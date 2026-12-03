@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sync"
@@ -37,6 +38,8 @@ const (
 	MethodEtcdForfeitLeadership Method = "EtcdForfeitLeadership"
 	MethodVersion               Method = "Version"
 	MethodMaintenanceMode       Method = "MaintenanceMode"
+	MethodMetaValue             Method = "MetaValue"
+	MethodWriteMeta             Method = "WriteMeta"
 	MethodClose                 Method = "Close"
 )
 
@@ -97,6 +100,10 @@ type Node struct {
 	// FallBack makes the next reboot after an upgrade boot the old version
 	// again, as Talos does when the new slot fails to boot.
 	FallBack bool
+
+	// Meta holds the node's META partition by key. It survives reboots and
+	// upgrades, as on a real node.
+	Meta map[uint8]string
 }
 
 // HealthyNode returns a reachable, running, ready node with cfg active and persisted.
@@ -750,6 +757,38 @@ func (c *client) MaintenanceMode(ctx context.Context, node string) (bool, error)
 	return n.Maintenance, nil
 }
 
+func (c *client) MetaValue(ctx context.Context, node string, key uint8) (string, bool, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodMetaValue, Node: node})
+	if err != nil {
+		return "", false, err
+	}
+
+	v, ok := n.Meta[key]
+
+	return v, ok, nil
+}
+
+func (c *client) WriteMeta(ctx context.Context, node string, key uint8, value []byte) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodWriteMeta, Node: node, Config: value})
+	if err != nil {
+		return err
+	}
+
+	if n.Meta == nil {
+		n.Meta = map[uint8]string{}
+	}
+
+	n.Meta[key] = string(value)
+
+	return nil
+}
+
 func (c *client) Close() error {
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
@@ -776,6 +815,7 @@ func cloneNode(n Node) Node {
 	n.RevertConfig = bytes.Clone(n.RevertConfig)
 	n.Health.UnhealthyServices = slices.Clone(n.Health.UnhealthyServices)
 	n.DryRunResult.Warnings = slices.Clone(n.DryRunResult.Warnings)
+	n.Meta = maps.Clone(n.Meta)
 
 	return n
 }

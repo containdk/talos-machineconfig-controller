@@ -226,6 +226,7 @@ spec:
     rebootPolicy: Manual           # Never | Manual
     approvedReboot:                # set by a commit once RebootRequired names the digest
       digest: sha256:...
+      id: change-1234              # optional; a new value approves another run of the same digest
     drain:
       timeout: 30m                 # sized for VM live migration
     healthChecks:
@@ -320,7 +321,7 @@ The controller executes reboots; it never decides them. `rebootPolicy` is `Never
 
 When a rollout needs a reboot, the controller reports `ApprovalRequired` with the rollout digest. The operator approves by setting `spec.rollout.approvedReboot.digest` to that value. Since the `MachineConfigSet` manifest is itself reconciled by Flux, the approval is a commit to the repository Flux applies it from, reviewed and merged like any other, which gives every reboot an audit trail. An annotation on the live object is accepted as a break-glass path and reported as such.
 
-An approval names one digest. A new revision changes the digest and invalidates the approval. An approval for a cluster covers every node of that rollout, applied one node at a time under the budget.
+An approval names one digest. A new revision changes the digest and invalidates the approval. An approval for a cluster covers every node of that rollout, applied one node at a time under the budget. It applies to one run of the rollout: a later run of the same digest, as after drift, needs an approval with a new `id`, and the use is recorded on the nodes so that it survives a restore of the management cluster's etcd, decision 32.
 
 ### 9.2. Drain
 
@@ -512,7 +513,7 @@ Raised while building the first draft:
 1. Talos applies bootstrap manifests (inline and extra manifests, CNI, CoreDNS, proxy) only when the object does not exist yet, so a change to them reaches the cluster neither live nor through a reboot. They are classified as needing a reboot today. They need either a fourth diff class or a move out of machine configuration into Flux.
 1. Public certificates are tokenized too. Leaving them in clear would put the placeholder certificates into Git and onto nodes.
 1. A secrets bundle with an AES-CBC encryption secret cannot be resolved. Bundles that Talos generates today use secretbox.
-1. A rollout restarted by drift has the same digest as the approved one, so an approval still in spec allows another reboot. Decide whether an approval is consumed by its rollout.
+1. A rollout restarted by drift has the same digest as the approved one, so an approval still in spec allows another reboot. Decide whether an approval is consumed by its rollout. Status: closed by decision 32. An approval applies to one run; the run's use is recorded on the nodes' META partitions, so it also survives an etcd restore of the cluster the controller runs in, and a second run of the same digest needs an approval with a new `id`.
 1. A failed apply or stage action fails the node only at the health or reboot timeout. Feeding action errors into `Decide` would shorten that.
 1. Which namespace holds the controller's `GitRepository`, and where its credentials come from.
 1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.

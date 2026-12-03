@@ -239,7 +239,9 @@ func hasEvent(evs []string, prefix string) bool {
 	return slices.ContainsFunc(evs, func(e string) bool { return strings.HasPrefix(e, prefix) })
 }
 
-// progressing answers Decide with an active rollout on w1 and the given actions.
+// progressing answers Decide with an active rollout on w1 and the given
+// actions. The rollout has claimed an approval, as Decide does before it
+// emits a disruptive action.
 func progressing(actions ...rollout.Action) func(rollout.Input) rollout.Decision {
 	return func(in rollout.Input) rollout.Decision {
 		st := in.Status
@@ -248,6 +250,7 @@ func progressing(actions ...rollout.Action) func(rollout.Input) rollout.Decision
 			Digest:      in.Desired.Digest,
 			Phase:       v1alpha1.RolloutProgressing,
 			CurrentNode: "w1",
+			Approval:    &v1alpha1.ApprovalClaim{Digest: in.Desired.Digest, Run: "1", ClaimedAt: metav1.NewTime(in.Now)},
 		}
 		if in.Status.Rollout != nil {
 			st.Rollout.SnapshotName = in.Status.Rollout.SnapshotName
@@ -784,8 +787,42 @@ func TestApproval(t *testing.T) {
 			s.Annotations = map[string]string{v1alpha1.AnnotationApproveReboot: stale}
 		})
 		f.mustReconcile()
-		assert.Equal(t, f.decide.last().ApprovedDigest, stale)
+		assert.Empty(t, f.decide.last().ApprovedDigest)
 		assert.False(t, hasEvent(f.events(), "Warning "+reasonBreakGlassApproval))
+	})
+
+	t.Run("spec with an ID", func(t *testing.T) {
+		f := newFixture(t)
+		digest := f.desiredDigest()
+		f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+			s.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest, ID: "change-42"}
+		})
+		f.mustReconcile()
+		assert.Equal(t, digest, f.decide.last().ApprovedDigest)
+		assert.Equal(t, "change-42", f.decide.last().ApprovalID)
+	})
+
+	t.Run("annotation gives the spec's digest a new ID", func(t *testing.T) {
+		f := newFixture(t)
+		digest := f.desiredDigest()
+		f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+			s.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest}
+			s.Annotations = map[string]string{v1alpha1.AnnotationApproveReboot: digest + "/again"}
+		})
+		f.mustReconcile()
+		assert.Equal(t, digest, f.decide.last().ApprovedDigest)
+		assert.Equal(t, "again", f.decide.last().ApprovalID)
+		assert.True(t, hasEvent(f.events(), "Warning "+reasonBreakGlassApproval+" break-glass approval used for digest "+digest+` with ID "again"`))
+	})
+
+	t.Run("annotation with an invalid ID is ignored", func(t *testing.T) {
+		f := newFixture(t)
+		digest := f.desiredDigest()
+		f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+			s.Annotations = map[string]string{v1alpha1.AnnotationApproveReboot: digest + "/no spaces"}
+		})
+		f.mustReconcile()
+		assert.Empty(t, f.decide.last().ApprovedDigest)
 	})
 }
 
