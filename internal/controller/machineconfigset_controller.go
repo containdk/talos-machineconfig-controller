@@ -311,6 +311,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Mode:            set.Spec.Mode,
 		ApprovedDigest:  approved,
 		ResumeRequested: resume != "" && resume != set.Status.LastHandledResume,
+		Held:            heldNodes(set),
 		Status:          withoutOwnConditions(set.Status),
 		Desired:         ds.Desired,
 		Nodes:           obs.Nodes,
@@ -561,6 +562,23 @@ func approval(set *v1alpha1.MachineConfigSet, current string) (string, bool) {
 		return approved, false
 	}
 	return ann, ann == current
+}
+
+// heldNodes maps each node held out of rollouts to where the hold was set.
+// The annotation adds to the spec, so a hold can be set without waiting for a
+// merge and is never lifted by one.
+func heldNodes(set *v1alpha1.MachineConfigSet) map[string]string {
+	held := map[string]string{}
+	for _, name := range set.Spec.Rollout.HeldNodes {
+		held[name] = "spec.rollout.heldNodes"
+	}
+	for name := range strings.SplitSeq(set.Annotations[v1alpha1.AnnotationHoldNodes], ",") {
+		name = strings.TrimSpace(name)
+		if _, ok := held[name]; name != "" && !ok {
+			held[name] = "the " + v1alpha1.AnnotationHoldNodes + " annotation"
+		}
+	}
+	return held
 }
 
 // olderSet returns the name of an older MachineConfigSet targeting the same

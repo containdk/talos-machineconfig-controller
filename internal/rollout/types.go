@@ -162,6 +162,9 @@ type Input struct {
 	ApprovedDigest string
 	// ResumeRequested is true when the resume annotation has a new value.
 	ResumeRequested bool
+	// Held maps each node an operator holds out of rollouts to where the
+	// hold was set, for the node's message.
+	Held map[string]string
 
 	// Status is the persisted status of the MachineConfigSet.
 	Status v1alpha1.MachineConfigSetStatus

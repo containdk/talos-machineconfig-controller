@@ -589,6 +589,35 @@ The check compares against every value in the configuration, not only secrets, s
 A validator that printed a value transformed beyond its words, such as a decoded secret, would pass the check; none of the Talos 1.14 validators does.
 Errors from loading the configuration, before validation, are still reported without the loader's message, since the YAML decoder quotes truncated values the check cannot recognise.
 
+## 25. An operator holds a node out of rollouts by name, in the spec or by annotation
+
+**Context.**
+Omni can lock a machine so that no update touches it.
+An operator who is repairing a node, or who does not trust one, needs the same here: every rollout leaves that node alone and goes on with the others.
+`spec.suspend` stops the whole set, and a pause stops a whole rollout.
+
+**Decision.**
+`spec.rollout.heldNodes` lists node names to hold, and the annotation `talos.netic.dk/hold-nodes` on the `MachineConfigSet`, a comma-separated list, adds to it.
+The spec is the normal path: the hold is a reviewed commit with an audit trail, like an approval, entry 5.
+The annotation is the break-glass path, operable with `kubectl annotate` without waiting for a merge; a hold only ever stops changes, so it cannot be abused to cause one.
+Like the break-glass approval, it survives a Flux reconcile as long as the manifest in Git does not set that annotation, since Flux applies with server-side apply and leaves fields it does not manage alone.
+A list of names on the `MachineConfigSet` was chosen over an annotation on the Kubernetes `Node`: it lives on the management cluster beside the approvals, needs no write access to the target cluster, and works for a node that has no `Node` object, such as one that never joined or whose kubelet is broken.
+
+A held node is `Held`.
+It is not dry-run, applied, drained or rebooted, and its message says who holds it and how many paths differ.
+A node takes the hold in `Pending`, `Preflight`, `AwaitingApproval` or `Paused`, provided no try is in flight and no reboot is recorded; one further along finishes its step first, since leaving it would strand a try that reverts on its own or a reboot the controller can no longer recover.
+A held node counts as finished for the rollout, so it is never the node in progress and the next node starts without it.
+It occupies no place in the rollout; when it is unavailable, it still counts against the disruption budget, which measures how many nodes are down, not why.
+The rollout completes around it, and its message names the held nodes as waiting for the hold to be removed.
+A held node that differs from Git starts no rollout, and `status.lastAppliedRevision` does not move while one differs.
+When the hold is removed, a node in an active rollout returns to `Pending`, and a node that still differs after the rollout starts a new one.
+
+**Consequences.**
+A held node can stay out of sync for as long as the hold lasts, and later revisions still reach every other node.
+A rollout does not stay open waiting for a held node, which would hold back every later revision behind the pinned snapshot, section 7 of [architecture.md][architecture].
+A node held while it was cordoned by the controller stays cordoned until it rejoins a rollout and completes.
+
+[architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md
