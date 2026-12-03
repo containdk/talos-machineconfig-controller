@@ -471,9 +471,9 @@ A node with a reboot-class change therefore reboots twice in the rollout, both u
 The controller gains no new credential, RBAC or workload: the pull, the install and the reboot are calls on the Talos API it already uses.
 The pull and the install run inside the reconcile, for up to 10 and 15 minutes, which holds that set's reconcile and approaches the 15-minute disruption lease.
 Kubernetes component upgrades, approval consumption, silences and metrics are not part of this prototype; [plan.md][plan] section 17 lists them.
-Entries 24 to 26 add the pinned installer and the support-matrix checks.
+Entries 25 to 27 add the pinned installer and the support-matrix checks.
 
-## 24. The installer is pulled and installed by digest
+## 25. The installer is pulled and installed by digest
 
 **Context.**
 Under `talosUpgrade: Controller` the installer comes from the desired configuration, `machine.install.image` or `UnattendedInstallConfig` `installer.image`.
@@ -493,7 +493,7 @@ Every node of a rollout installs the same bytes, the ones in Git.
 A site that renders a tag only cannot use `talosUpgrade: Controller` until it adds the digest; under `External` nothing changes.
 A rollout paused this way is pinned, so the revision that adds the digest waits for it, the gap [plan.md][plan] section 17 records for `KubernetesDowngrade`.
 
-## 25. A Talos upgrade moves at most one minor release
+## 26. A Talos upgrade moves at most one minor release
 
 **Context.**
 Talos's own support matrix, in the `compatibility` package of the Talos machinery, allows an upgrade to skip a minor release: 1.14 accepts hosts from 1.12.
@@ -512,7 +512,7 @@ Under `External` none of this applies: the node waits for the other tool, which 
 Each Talos minor release needs a controller built with the machinery of that release before the controller upgrades nodes to it.
 Renovate bumps the machinery with Talos, so this is a release of the controller, not a code change.
 
-## 26. Kubernetes versions are checked against the target Talos release
+## 27. Kubernetes versions are checked against the target Talos release
 
 **Context.**
 Each Talos release supports a range of Kubernetes versions, and the machinery's `compatibility` package carries it.
@@ -524,7 +524,7 @@ During an upgrade by the controller, the node boots the new Talos release with t
 For an upgrade under `talosUpgrade: Controller`, the kubelet and API server versions the node runs now are checked against the target too.
 A version outside the range pauses with `UnsupportedKubernetesVersion`, and the message names the Kubernetes and the Talos version.
 The check runs in `Preflight` after the version holds and before the dry run, and for an upgrade on every node of the rollout before any installer is pulled.
-A Talos release the matrix does not know holds nothing here: an upgrade to one is refused by entry 25, and a node another tool took there is not this check's to stop.
+A Talos release the matrix does not know holds nothing here: an upgrade to one is refused by entry 26, and a node another tool took there is not this check's to stop.
 The matrix is read from the machinery, not kept in this repository.
 
 **Consequences.**
