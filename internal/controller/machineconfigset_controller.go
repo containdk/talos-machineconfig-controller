@@ -26,6 +26,7 @@ import (
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 	"github.com/containdk/talos-machineconfig-controller/internal/diff"
 	"github.com/containdk/talos-machineconfig-controller/internal/kubernetes"
+	"github.com/containdk/talos-machineconfig-controller/internal/kubeupgrade"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
 	"github.com/containdk/talos-machineconfig-controller/internal/source"
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
@@ -102,7 +103,9 @@ type MachineConfigSetReconciler struct {
 	// KubernetesVersions defaults to machineconfig.ReadKubernetesVersions.
 	KubernetesVersions func(cfg []byte) (machineconfig.KubernetesVersions, error)
 	Compare            func(desired, actual []byte) (diff.Result, error)
-	Decide             func(in rollout.Input) rollout.Decision
+	// Intermediate defaults to kubeupgrade.Intermediate.
+	Intermediate func(active, desired []byte, components []string) ([]byte, error)
+	Decide       func(in rollout.Input) rollout.Decision
 
 	// ControllerNamespace holds the disruption leases.
 	ControllerNamespace string
@@ -152,6 +155,9 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.Compare == nil {
 			r.Compare = diff.Compare
+		}
+		if r.Intermediate == nil {
+			r.Intermediate = kubeupgrade.Intermediate
 		}
 		if r.Decide == nil {
 			r.Decide = rollout.Decide

@@ -35,6 +35,13 @@ An installer image whose tag names another Talos version than the node's active 
 The comparison sees two configurations, not the node, so the controller turns `Upgrade` back into `Ignored` for a node that already runs the version the image names.
 `Upgrade` does not count as a reboot in the comparison; under `talosUpgrade: Controller` the rollout plans the upgrade from the node's version, see [operations.md](operations.md) section 11.
 
+A Kubernetes component image whose tag names another version than the node's active configuration, or that one side names and the other does not, is classified `KubernetesVersion`, ranked above `Live` and below `Reboot`.
+The paths are `machine.kubelet.image`, `cluster.apiServer.image`, `cluster.controllerManager.image` and `cluster.scheduler.image`, and `image` in the `KubeletConfig`, `KubeAPIServerConfig`, `KubeControllerManagerConfig` and `KubeSchedulerConfig` documents.
+Talos applies such a change live: `k8s/kubelet_service.go` restarts the kubelet and `k8s/control_plane_static_pod.go` re-renders the static pods.
+It is not left to the live path because the order matters: the [version skew policy](https://kubernetes.io/releases/version-skew-policy/) allows no kubelet, controller manager or scheduler newer than an API server it reaches, and a live change reaches each node on its own.
+The rollout does not read the class; it plans from the versions, see [decisions.md](decisions.md) entries 22 and 24.
+Every other field under those prefixes, and an image of another repository with the same version, stays `Live`: it restarts the component on the version it runs, which needs no order and no approval.
+
 ## 5. Live entries in the v1alpha1 document
 
 Controller paths are relative to `internal/app/machined/pkg/controllers/` in the Talos v1.14.1 source unless stated otherwise.
@@ -122,4 +129,5 @@ Uncertain: plausibly reconciled at runtime, but not traced far enough to classif
 1. Add the prefix to `table` in `internal/diff/classify.go`, as a `v1alpha1` path or as `Kind` or `Kind/path`. Use the longest prefix that is true; add a `Reboot` entry beneath a `Live` prefix for any exception.
 1. Add a row to section 5 or 6 with the file path, or move an entry out of section 7.
 1. Add a case to `TestClassify` in `internal/diff/compare_test.go`.
+1. A Talos release that moves a Kubernetes component image to another path needs the path in `kubernetesImages` in `internal/diff/classify.go`, in `pkg/machineconfig/version.go`, and in `internal/kubeupgrade`.
 1. On a Talos upgrade, look for new document kinds in `pkg/machinery/config/types` and new fields in the `v1alpha1` types. They are `Reboot` until reviewed, which is safe but may ask for reboots that are not needed.

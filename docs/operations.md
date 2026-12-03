@@ -250,6 +250,7 @@ The controller never upgrades the node it runs on, nor a control plane of a clus
 
 The same holds for Kubernetes, against the versions in the tags of the composed component images.
 The kubelet is compared with the version the node's Kubernetes `Node` reports, and on a control plane `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` are compared with the image of the node's own `kube-apiserver` pod.
+Where Kubernetes reports no version, the version the node's active configuration names is used instead.
 A configuration that names a newer version waits in `Preflight` with a message that ends `waiting for the Kubernetes upgrade`, until tuppr's `KubernetesUpgrade` has reached the node.
 One that names an older version pauses the node and the rollout: `Stalled` is `True` with reason `KubernetesDowngrade`, and the message names each component, the version in Git and the version running.
 A configuration that names no image for a component, while the node's active configuration names one, pauses the same way, since applying it would replace the image `talosctl upgrade-k8s` wrote with Talos's default.
@@ -322,5 +323,42 @@ A node found in maintenance mode in the middle of a change fails and pauses the 
 
 Install the node as for a new node, for example with `talosctl apply-config --insecure` and the configuration composed for it.
 Once it answers with a configuration, the controller compares it with Git like any other node; resume a paused rollout as in section 6.
+
+## 15. Upgrade Kubernetes
+
+With `spec.rollout.kubernetesUpgrade: Controller` the controller upgrades the Kubernetes components itself, from the image tags in Git, [decisions.md](decisions.md) entry 24.
+Do not use it on a cluster where tuppr's `KubernetesUpgrade` runs.
+
+1. Upgrade Talos first, if the new Kubernetes version needs it, in its own revision.
+   A revision that changes both versions pauses with reason `KubernetesWithTalosUpgrade` before anything changes.
+1. Change the Kubernetes version in Git to the next minor release, or a patch release of the current one.
+   A version more than one minor release ahead pauses with reason `KubernetesVersionSkip`.
+   In `DiffOnly`, `status.nodes[].changes` shows the image paths with class `KubernetesVersion`.
+1. In `Reconcile` mode the rollout starts, sets `status.rollout.kubernetesStep`, dry-runs the first node's intermediate configuration, and stops with phase `AwaitingApproval`.
+   The condition `ApprovalRequired` says `approve rollout digest <digest> ... to upgrade Kubernetes`, and the node message names the component and version.
+   Nothing is applied before the approval.
+1. Approve the digest as in section 4: set `spec.rollout.approvedReboot.digest` in the manifest, have the pull request reviewed, and merge it.
+   The same approval covers any reboot the rest of the revision needs.
+1. Watch the steps:
+
+    ```shell
+    kubectl -n talos-system get mcs workload -o jsonpath='{.status.rollout.kubernetesStep}{" "}{.status.rollout.message}{"\n"}'
+    kubectl get events -n talos-system --field-selector reason=KubernetesUpgradeStep
+    kubectl get nodes -o custom-columns=NAME:.metadata.name,KUBELET:.status.nodeInfo.kubeletVersion
+    ```
+
+    The steps are `APIServer`, `ControllerManagerScheduler` and `Kubelet`, then `Configuration` for the rest of the revision.
+    Each node takes a step as a live change: try, verify, commit, with no drain or reboot.
+    Verification waits for the node's API server or kubelet to report the new version and for the health gate.
+    Before the controller managers, schedulers or kubelets move, every control plane has to report the new API server; until then the node message starts `waiting for every API server to run`.
+    The rollout message starts with `Kubernetes upgrade, <step> step:`, and a `NodeCompleted` event names each component a node now runs.
+1. The rollout completes like any other, and `lastAppliedDigest` is the approved digest.
+   Remove `approvedReboot` in a later change.
+
+A node that fails or pauses stops the step, as any rollout stops.
+Its message says why, and section 6 resumes it.
+A node whose intermediate configuration cannot be built pauses with reason `IntermediateConfigFailed`: Git names the image in a component document, such as `KubeletConfig`, that the node's configuration lacks.
+Apply that document without the version change first.
+An older version in Git still pauses with `KubernetesDowngrade`.
 
 [samples]: ../config/samples/
