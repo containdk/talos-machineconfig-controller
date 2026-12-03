@@ -436,6 +436,8 @@ A release image and manifest, and packaging for Contain. Metrics, events, struct
 
 Acceptance: the controller reaches a real installation through its normal deployment path, operators inspect progress and approve reboots with Git and kubectl, and no reboot happens through an undocumented path.
 
+Status: metrics, events and alerts are built, decisions 42 and 43. [metrics.md][metrics] lists the metrics, the alerts in `config/prometheus/` and the inhibition of node alerts during a disruptive rollout; [operations.md][operations] section 16 lists the events and how to route them. The release image, the packaging and a run on a real installation are still open.
+
 ## 14. Testing
 
 Unit: token substitution both ways, comparison, rollout planning, state transitions, health-gate decisions, artifact verification.
@@ -522,7 +524,7 @@ Raised by the review of tuppr and kangal-patch, decision 20, and by decision 24:
 
 1. How the controller upgrades Kubernetes, which decision 24 gives it. The images are live configuration that is already in Git, and applying them here stops `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs an approval for a change of a component's version; one component at a time across the cluster, control planes before workers, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits a CI pipeline better than the controller. Status: the approval and the order are built behind `spec.rollout.kubernetesUpgrade: Controller`, decision 31, which moves the API servers, then the controller managers and schedulers, then the kubelets, one node at a time. The bootstrap manifests and the removed-API check are still open.
 1. Under `talosUpgrade: External`, how tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
-1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller.
+1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller. Status: decided. The controller creates no silences; it exports the nodes it is disrupting as a metric that an Alertmanager inhibit rule or an alert expression uses, decision 43. Every pause, approval wait, node failure and completed rollout raises an event. The Flux notification controller accepts Flux kinds only, so alerts on the metrics through Alertmanager are the route, and an event exporter the route for the events, decision 42.
 
 Raised while building the Kubernetes version hold, decision 22:
 
@@ -598,5 +600,6 @@ These are repository and organization settings, so a person with admin rights ch
 
 [contain]: contain.md
 [decisions]: decisions.md
+[metrics]: metrics.md
 [operations]: operations.md
 [reboot-classification]: reboot-classification.md

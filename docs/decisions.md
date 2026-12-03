@@ -704,8 +704,55 @@ A node that is `Held`, entry 29, or in `Maintenance`, entry 30, takes no part in
 A control plane in maintenance mode runs no API server, so the check before a step moves a controller manager, scheduler or kubelet skips it, as it skips a control plane not yet installed.
 A held control plane is not skipped by that check: while it runs an older API server, the steps after `APIServer` wait until the hold is removed.
 
+## 42. Metrics read the decided status, and events stay Kubernetes events
+
+**Context.**
+[plan.md][plan] Phase 7 asks for metrics and events, so a controller that runs unattended tells its operators when a rollout needs them.
+Section 17 asked for rollout progress and pauses through events and the Flux notification controller.
+`Decide` already raised an event for each pause, approval wait, node failure and completed rollout; a stall the reconciler finds before it calls `Decide`, such as a missing snapshot, raised none.
+
+**Decision.**
+The per-set metrics are gauges that the reconciler sets once per reconcile from the status it computed, after the decision and whichever way the reconcile ends.
+They read status only: `Decide` stays pure and knows nothing of metrics, and no metric holds state the status does not.
+Action counts and durations are recorded around the execution of each action, and Talos API calls through a wrapper of the Talos client.
+Every label has a bounded set of values: phases come from the API's lists, a stall reason outside the documented list is reported as `Other`, and the only node label is on the disrupted-node gauge of decision 43.
+The set and cluster labels are `set_namespace`, `set` and `talos_cluster`, so they do not clash with the `namespace` and `cluster` labels scrape configurations add.
+
+A reconcile that stalls before `Decide` now raises a warning event with the stall's reason, once per stall.
+A source that is not ready raises none, since it is usually transient; its condition and an alert report it.
+
+The controller does not post its events to the Flux notification-controller.
+Its `Alert` takes event sources of the Flux kinds only, and it receives events from Flux controllers over its own HTTP receiver rather than from the API server.
+Posting to that receiver would need the controller to know the receiver's address and to send a Flux kind it is not.
+Alerts on the metrics through Alertmanager are the supported route, and an event exporter is the route for the events themselves.
+
+**Consequences.**
+Only the leader reports per-set metrics; the alert expressions aggregate with `max by` over the replicas.
+A controller restart leaves the gauges absent until the new leader's first reconcile, so the alerts with a long `for` smooth the metric with `max_over_time`.
+A pause reason added later appears as `Other` until it is added to the list in `internal/controller/metrics.go` and [metrics.md][metrics]; a test checks the reasons that exist today.
+
+## 43. Node alerts are inhibited by a metric, not silenced by the controller
+
+**Context.**
+tuppr holds Alertmanager silences while it upgrades a node, and [plan.md][plan] section 17 asked whether this controller should do the same during a disruptive rollout.
+A drain, a reboot or an upgrade takes a node out of service on purpose, and node-down and unschedulable alerts for it say nothing new.
+Creating silences needs the Alertmanager API: a network path from the management cluster to every Alertmanager that receives the clusters' alerts, a credential for it, and code that creates, extends and expires silences across controller restarts.
+
+**Decision.**
+The controller creates no silences.
+It exports `talos_machineconfig_node_disrupted{talos_cluster, node}`, 1 while it has a node in `Draining`, `Staging`, `Upgrading`, `Rebooting` or `Recovering`, or in `Verifying` after a reboot it issued.
+The shipped rules turn it into the alert `TalosMachineConfigNodeDisrupted` with `severity: none`, the source of an Alertmanager inhibit rule, and an alert expression may also exclude the nodes with `unless on (node)`.
+A `Failed` or `Paused` node is not counted, even while it stays cordoned, so a node that does not come back still alerts.
+
+**Consequences.**
+No new credential, network path or write to a system outside the management cluster.
+The inhibition follows the node's phase in status, so it ends when the node completes or fails, and a controller that dies mid-reboot stops inhibiting once its metrics go stale instead of leaving a silence behind.
+Operators add the inhibit rule to their Alertmanager configuration, and the target alerts need the node name in a label the rule can match; [metrics.md][metrics] section 6 shows the rule.
+A node the controller is not disrupting but that goes down at the same time is not inhibited.
+
 [architecture]: architecture.md
 [contain]: contain.md
+[metrics]: metrics.md
 [plan]: plan.md
 [skew]: https://kubernetes.io/releases/version-skew-policy/
 [reboot-classification]: reboot-classification.md

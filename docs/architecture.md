@@ -43,7 +43,7 @@ Flux source-controller fetches the files through the controller's own `GitReposi
 | Talos client | `internal/talos` | Reads the active and the persisted configuration, runs dry runs, applies in `try`, `no-reboot` or `staged` mode, reboots, reads boot ID, service health, etcd members and member health. Connects with the cluster's `talosconfig`. After a failed read it asks the node, without credentials, whether it is in maintenance mode. |
 | Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the management cluster and the `kubeconfig-<cluster>` Secret for any other cluster. |
 | Rollout state machine | `internal/rollout` | `Decide`: from persisted status and fresh observations, returns the next status and the actions to run. |
-| Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. |
+| Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. They record events, and set the metrics in [metrics.md][metrics] from the status each reconcile computes. |
 
 Talos connectivity never depends on the target cluster's Kubernetes API.
 
@@ -183,6 +183,7 @@ A failure in one cluster never blocks another.
 Two `MachineConfigSet` objects must not target the same cluster; the second is rejected.
 
 [decisions]: decisions.md
+[metrics]: metrics.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md
 [skew]: https://kubernetes.io/releases/version-skew-policy/

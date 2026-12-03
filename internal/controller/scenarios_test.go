@@ -93,6 +93,7 @@ func (f *fixture) restart() {
 		ControllerNodeName:  old.ControllerNodeName,
 		LeaseDuration:       old.LeaseDuration,
 		Now:                 old.Now,
+		Metrics:             old.Metrics,
 	}
 }
 

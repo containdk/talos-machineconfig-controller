@@ -115,6 +115,8 @@ type MachineConfigSetReconciler struct {
 	LeaseDuration time.Duration
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Metrics defaults to DefaultMetrics, registered with controller-runtime.
+	Metrics *Metrics
 
 	initOnce sync.Once
 	clients  clientCache
@@ -164,6 +166,9 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.Now == nil {
 			r.Now = time.Now
+		}
+		if r.Metrics == nil {
+			r.Metrics = DefaultMetrics()
 		}
 		if r.APIReader == nil {
 			r.APIReader = r.Client
@@ -226,6 +231,9 @@ func (r *MachineConfigSetReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 	base := set.DeepCopy()
+	revision := ""
+	// The gauges show the status this reconcile computed, whichever way it ends.
+	defer func() { r.Metrics.observeSet(&set, revision) }()
 
 	if set.Spec.Suspend {
 		set.Status.ObservedGeneration = set.Generation
@@ -233,13 +241,14 @@ func (r *MachineConfigSetReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, r.patchStatus(ctx, base, &set)
 	}
 
-	res, err := r.reconcile(ctx, &set)
+	res, err := r.reconcile(ctx, &set, &revision)
 	if ce, ok := errors.AsType[*conditionError](err); ok {
 		log.Info("reconcile blocked", "reason", ce.Reason, "message", ce.Message)
 		applyConditionError(&set, ce)
 		if perr := r.patchStatus(ctx, base, &set); perr != nil {
 			return ctrl.Result{}, perr
 		}
+		r.stalledEvent(base, &set, ce)
 		if ce.Retry != nil {
 			return ctrl.Result{}, ce.Retry
 		}
@@ -248,7 +257,9 @@ func (r *MachineConfigSetReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	return res, err
 }
 
-func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha1.MachineConfigSet) (ctrl.Result, error) {
+// reconcile does the work of Reconcile. It reports the source revision it
+// worked on in revision, for the metrics.
+func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha1.MachineConfigSet, revision *string) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	setKey := client.ObjectKeyFromObject(set)
 	interval := set.Spec.Interval.Duration
@@ -293,6 +304,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	*revision = ds.Revision
 
 	obs, err := r.observe(ctx, set, &tc, creds, ds)
 	if err != nil {
@@ -354,6 +366,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	if err := r.patchStatus(ctx, base, set); err != nil {
 		return ctrl.Result{}, err
 	}
+	r.Metrics.reconciled(set, r.Now())
 
 	if breakGlass {
 		r.event(set, true, reasonBreakGlassApproval, "break-glass approval used for digest "+approved)
@@ -365,7 +378,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	run := &actionRun{r: r, set: set, setKey: setKey, cluster: &tc, ds: ds, obs: obs, prevSnapshot: prevSnapshot}
 	for _, a := range actions {
 		log.Info("executing action", "action", a.Type, "node", a.Node)
-		if err := run.execute(ctx, a); err != nil {
+		if err := r.executeMeasured(ctx, run, a); err != nil {
 			msg := fmt.Sprintf("%s failed: %v", a.Type, err)
 			if a.Node != "" {
 				msg = fmt.Sprintf("%s on %s failed: %v", a.Type, a.Node, err)
@@ -628,6 +641,7 @@ func (r *MachineConfigSetReconciler) annotateNodes(setKey types.NamespacedName, 
 }
 
 func (r *MachineConfigSetReconciler) forgetSet(key types.NamespacedName) {
+	r.Metrics.forget(key)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k := range r.drains {
@@ -715,6 +729,29 @@ func (r *MachineConfigSetReconciler) event(set *v1alpha1.MachineConfigSet, warni
 		t = "Warning"
 	}
 	r.Recorder.Eventf(set, nil, t, reason, eventActionReconcile, "%s", msg)
+}
+
+// executeMeasured executes one action and records its count and duration.
+func (r *MachineConfigSetReconciler) executeMeasured(ctx context.Context, run *actionRun, a rollout.Action) error {
+	start := time.Now()
+	err := run.execute(ctx, a)
+	r.Metrics.action(run.cluster.Name, a.Type, time.Since(start), err)
+	return err
+}
+
+// stalledEvent raises a warning event when an early exit stalls the set for a
+// reason it was not stalled for before. A stall that Decide reports raises
+// its own event; this covers the ones Decide never sees, such as a missing
+// snapshot that pauses an active rollout.
+func (r *MachineConfigSetReconciler) stalledEvent(before, after *v1alpha1.MachineConfigSet, ce *conditionError) {
+	if !ce.Stalled {
+		return
+	}
+	if c := meta.FindStatusCondition(before.Status.Conditions, v1alpha1.ConditionStalled); c != nil &&
+		c.Status == metav1.ConditionTrue && c.Reason == ce.Reason {
+		return
+	}
+	r.event(after, true, ce.Reason, ce.Message)
 }
 
 // ownReasons are the reasons of conditions this file sets on an early exit.
