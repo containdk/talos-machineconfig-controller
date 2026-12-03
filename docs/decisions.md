@@ -470,7 +470,66 @@ A node with a reboot-class change therefore reboots twice in the rollout, both u
 **Consequences.**
 The controller gains no new credential, RBAC or workload: the pull, the install and the reboot are calls on the Talos API it already uses.
 The pull and the install run inside the reconcile, for up to 10 and 15 minutes, which holds that set's reconcile and approaches the 15-minute disruption lease.
-Kubernetes component upgrades, approval consumption, a support-matrix check, silences and metrics are not part of this prototype; [plan.md][plan] section 17 lists them.
+Kubernetes component upgrades, approval consumption, silences and metrics are not part of this prototype; [plan.md][plan] section 17 lists them.
+Entries 24 to 26 add the pinned installer and the support-matrix checks.
+
+## 24. The installer is pulled and installed by digest
+
+**Context.**
+Under `talosUpgrade: Controller` the installer comes from the desired configuration, `machine.install.image` or `UnattendedInstallConfig` `installer.image`.
+A tag can be moved in the registry, so the bytes a node installs could differ from those the rollout was reviewed with, and from node to node.
+The Contain rendering step writes `<repository>:<tag>@<digest>`.
+Talos stores a pulled image under `<repository>@<digest>` and looks an install up by the exact reference it was given, so `LifecycleService.Upgrade` with `<repository>:<tag>@<digest>` fails after a successful pull with "not found in containerd store".
+
+**Decision.**
+The Talos version still comes from the tag.
+`ImageService.Pull` and `LifecycleService.Upgrade` get `<repository>@<digest>`, the tag dropped.
+An upgrade to an installer without a digest pauses the rollout with `InstallerNotPinned`, naming the reference, before any installer is pulled on any node.
+The action refuses such a reference as well, so a tag never reaches a node even if `Decide` let one through.
+A node that needs no upgrade is not checked: its installer is never pulled.
+
+**Consequences.**
+Every node of a rollout installs the same bytes, the ones in Git.
+A site that renders a tag only cannot use `talosUpgrade: Controller` until it adds the digest; under `External` nothing changes.
+A rollout paused this way is pinned, so the revision that adds the digest waits for it, the gap [plan.md][plan] section 17 records for `KubernetesDowngrade`.
+
+## 25. A Talos upgrade moves at most one minor release
+
+**Context.**
+Talos's own support matrix, in the `compatibility` package of the Talos machinery, allows an upgrade to skip a minor release: 1.14 accepts hosts from 1.12.
+Sidero writes upgrade notes and migrations per minor release, and a skipped one is a path few run.
+The matrix in the machinery version the controller is built with knows releases up to its own, and a newer target is unknown to it.
+
+**Decision.**
+Under `talosUpgrade: Controller`, a step that skips a minor release pauses with `UnsupportedVersionStep` before any installer is pulled, and the message names the skipped minors.
+A step the machinery's `UpgradeableFrom` refuses pauses the same way, with Talos's reason.
+A target release the matrix does not know pauses too, asking for a newer controller: the controller cannot check what it does not know, and its configuration loader may not know the new release's documents either.
+A change of major version goes through the matrix only.
+An older version still pauses with `TalosDowngrade`, checked first.
+Under `External` none of this applies: the node waits for the other tool, which has its own checks.
+
+**Consequences.**
+Each Talos minor release needs a controller built with the machinery of that release before the controller upgrades nodes to it.
+Renovate bumps the machinery with Talos, so this is a release of the controller, not a code change.
+
+## 26. Kubernetes versions are checked against the target Talos release
+
+**Context.**
+Each Talos release supports a range of Kubernetes versions, and the machinery's `compatibility` package carries it.
+A configuration composed with a Kubernetes version its Talos release cannot run passes the dry run and fails only once applied.
+During an upgrade by the controller, the node boots the new Talos release with the kubelet and control plane it runs now; the new configuration applies after that boot.
+
+**Decision.**
+`Decide` checks every Kubernetes version the configuration names against the Talos release the configuration names, or the node's when it names none, using `KubernetesVersion.SupportedWith`.
+For an upgrade under `talosUpgrade: Controller`, the kubelet and API server versions the node runs now are checked against the target too.
+A version outside the range pauses with `UnsupportedKubernetesVersion`, and the message names the Kubernetes and the Talos version.
+The check runs in `Preflight` after the version holds and before the dry run, and for an upgrade on every node of the rollout before any installer is pulled.
+A Talos release the matrix does not know holds nothing here: an upgrade to one is refused by entry 25, and a node another tool took there is not this check's to stop.
+The matrix is read from the machinery, not kept in this repository.
+
+**Consequences.**
+An upgrade that would leave a node on a Kubernetes version its new Talos release does not support stops before any node is disrupted; the operator moves Kubernetes first.
+The check applies under `External` too, which closes the support-matrix item of [plan.md][plan] section 17.
 
 ## 24. The controller upgrades Talos, and External serves other upgrade tools
 
