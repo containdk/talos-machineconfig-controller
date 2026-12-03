@@ -239,8 +239,9 @@ func TestTheHeartbeatDoesNotTakeALease(t *testing.T) {
 
 // Scenario 3, with the real Decide: an install that outlasts the reboot
 // timeout and the lease is waited for, never issued again while it runs; a
-// restart mid-install repeats it once, since the inactive slot is safe to
-// install again; and the node reboots once.
+// restart mid-install holds the rollout, and a resume repeats the install
+// once, since the inactive slot is safe to install again; and the node
+// reboots once.
 func TestRestartMidInstallRepeatsTheInstallAndRebootsOnce(t *testing.T) {
 	f := controllerUpgradeFixture(t)
 	release := f.talos.block(opUpgrade)
@@ -264,8 +265,17 @@ func TestRestartMidInstallRepeatsTheInstallAndRebootsOnce(t *testing.T) {
 	f.r.busyRetry = time.Millisecond
 	f.waitBlocked(opUpgrade, 0)
 
-	// The new controller observes the unacknowledged install and repeats it
-	// after the retry delay.
+	// The new controller cannot tell a restart from an outage that cut the
+	// old one off mid-install, so it holds and sends nothing.
+	before := count(f.talos.callLog(), "Upgrade "+workerAddr+" "+testInstallerPinned)
+	set = f.runUntil(5, 20*time.Second, func(*v1alpha1.MachineConfigSet) bool { return false })
+	require.NotNil(t, set.Status.Rollout.Hold, "a takeover mid-install holds; status %+v", set.Status.Rollout)
+	assert.Equal(t, rollout.ReasonTakeoverUnverified, set.Status.Rollout.Hold.Reason)
+	assert.Equal(t, before, count(f.talos.callLog(), "Upgrade "+workerAddr+" "+testInstallerPinned), "nothing is issued while held")
+	assert.Equal(t, 0, f.talos.waitingAt(opUpgrade))
+
+	// After a resume the unacknowledged install is repeated once.
+	f.resume("after-restart")
 	set = f.runUntil(10, 20*time.Second, func(*v1alpha1.MachineConfigSet) bool { return f.talos.waitingAt(opUpgrade) == 1 })
 	f.waitBlocked(opUpgrade, 1)
 	w1 = nodeStatus(set, "w1")

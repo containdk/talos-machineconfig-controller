@@ -282,6 +282,7 @@ Back on the new version, it returns to `Preflight` still cordoned, and the confi
 `status.nodes[].upgrade` shows the versions, whether the installer was pulled and installed, and the last pull error.
 While a pull or an install runs, `status.nodes[].operation` shows it with its progress, and the set keeps its disruption lease however long the call takes.
 If the controller restarts or loses leadership during a pull or an install, the call stops, and the controller that takes over pulls or installs again; an install goes into the inactive boot slot, so repeating it is safe, and the node still reboots once.
+An interrupted install holds the rollout with `TakeoverUnverified` first, section 17, and is repeated after the resume.
 An install that Talos refuses because another is in progress on the node is waited for, not counted as a failed attempt.
 An older version in Git pauses the node with reason `TalosDowngrade`.
 

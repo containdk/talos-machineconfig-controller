@@ -851,6 +851,7 @@ The drain and the wait for a reboot stay in the reconcile: each drain step is on
 **Consequences.**
 Reconciles return within seconds during an upgrade, and the other sets on the controller go on.
 A restart or a change of leader loses the running call and its result; the new controller sees an unacknowledged intent and repeats the call, which is safe for a pull and for an install into the inactive slot, entry 23.
+An install runs on a node in `Upgrading`, so entry 38 holds the rollout first, and the install is repeated after the resume.
 The reboot keeps the re-issue rules of entry 12 and never runs in the runner.
 Pulls for several nodes now run at the same time instead of one after another.
 
