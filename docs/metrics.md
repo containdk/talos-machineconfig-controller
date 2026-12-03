@@ -106,7 +106,7 @@ A call that a restart or the loss of leadership cuts off counts as `error`.
 | `talos_machineconfig_talos_api_requests_total` | Counter | `talos_cluster`, `method` |
 | `talos_machineconfig_talos_api_errors_total` | Counter | `talos_cluster`, `method`, `error` |
 
-`method` is the call: `MachineConfig`, `PersistedConfig`, `Apply`, `ApplyTry`, `PullImage`, `Upgrade`, `Reboot`, `EtcdForfeitLeadership`, `Version`, `BootID`, `Health`, `EtcdMembers`, `EtcdHealthy` or `MaintenanceMode`.
+`method` is the call: `MachineConfig`, `PersistedConfig`, `Apply`, `ApplyTry`, `PullImage`, `Upgrade`, `Reboot`, `EtcdForfeitLeadership`, `Version`, `BootID`, `Health`, `EtcdMembers`, `EtcdHealthy`, `MaintenanceMode`, `MetaValue` or `WriteMeta`.
 `error` is `unreachable`, `rejected` or `other`.
 A node without a persisted configuration is a normal answer, decision 21 in [decisions.md][decisions], and is not counted as an error.
 The `TalosCluster` reconciler's connection check is not counted.
