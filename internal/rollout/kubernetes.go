@@ -210,7 +210,7 @@ func (d *decider) upgradesBoth() bool {
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
 		obs, ok := d.reachable(n)
-		if !ok {
+		if !ok || outOfRollout(n) {
 			continue
 		}
 		if plan, _ := d.versionPlan(n, obs); plan == versionUpgrade {
@@ -225,6 +225,12 @@ func (d *decider) upgradesBoth() bool {
 
 const msgUpgradesBoth = "the configuration changes both the Talos and the Kubernetes version; roll out the Talos upgrade in one revision and the Kubernetes upgrade in a later one"
 
+// outOfRollout reports whether a node takes no part in the rollout's
+// Kubernetes steps: it is held, or in maintenance mode.
+func outOfRollout(n *v1alpha1.NodeStatus) bool {
+	return n.Phase == v1alpha1.NodeHeld || n.Phase == v1alpha1.NodeMaintenance
+}
+
 // firstStep returns the earliest Kubernetes step a reachable node needs after
 // the given index, or Configuration when none does.
 func (d *decider) firstStep(after int) v1alpha1.KubernetesStep {
@@ -232,7 +238,7 @@ func (d *decider) firstStep(after int) v1alpha1.KubernetesStep {
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
 		obs, ok := d.reachable(n)
-		if !ok {
+		if !ok || outOfRollout(n) {
 			continue
 		}
 		if f := d.kubernetesPlan(n, obs).first; f > after {
@@ -285,7 +291,7 @@ func (d *decider) startStep(s v1alpha1.KubernetesStep) {
 	r.KubernetesStep = s
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
-		if n.Phase == v1alpha1.NodeAwaitingNode {
+		if n.Phase == v1alpha1.NodeAwaitingNode || outOfRollout(n) {
 			continue
 		}
 		d.setPhase(n, v1alpha1.NodePending)
@@ -364,7 +370,10 @@ func (d *decider) skewGuard(n *v1alpha1.NodeStatus) string {
 	for i := range d.st.Nodes {
 		m := &d.st.Nodes[i]
 		obs := d.in.Nodes[m.Name]
-		if !isControlPlane(m, obs) || m.Phase == v1alpha1.NodeAwaitingNode {
+		// A control plane in maintenance mode runs no API server, like one
+		// not yet installed. A held control plane is not skipped: while it
+		// runs an older API server, nothing may move past it.
+		if !isControlPlane(m, obs) || m.Phase == v1alpha1.NodeAwaitingNode || m.Phase == v1alpha1.NodeMaintenance {
 			continue
 		}
 		switch c, ok := compareVersions(obs.APIServerVersion, want); {

@@ -207,6 +207,9 @@ type simNode struct {
 	// node or API server. unreachable only loses the Talos API.
 	absent      bool
 	unreachable bool
+	// maintenance is a node in Talos maintenance mode: reset, without a
+	// configuration, and running no Kubernetes component.
+	maintenance bool
 }
 
 // kubeSim drives Decide against nodes whose observations follow from their two
@@ -283,6 +286,8 @@ func (s *kubeSim) observe() {
 		switch {
 		case n.absent:
 			o = Observation{}
+		case n.maintenance:
+			o = Observation{Maintenance: true}
 		case n.unreachable:
 			o = Observation{KubeletVersion: o.KubeletVersion, APIServerVersion: o.APIServerVersion, KubeReady: true}
 		}
@@ -313,7 +318,7 @@ func (s *kubeSim) execute(d Decision) {
 func (s *kubeSim) checkSkew() {
 	oldest := ""
 	for _, n := range s.nodes {
-		if v := n.active.versions[ComponentAPIServer]; n.controlPlane && !n.absent && (oldest == "" || less(v, oldest)) {
+		if v := n.active.versions[ComponentAPIServer]; n.controlPlane && !n.absent && !n.maintenance && (oldest == "" || less(v, oldest)) {
 			oldest = v
 		}
 	}

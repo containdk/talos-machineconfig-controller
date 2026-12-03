@@ -136,30 +136,32 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 		return d.waitPreflight(n, msg)
 	case versionDowngrade:
 		return d.pause(n, ReasonTalosDowngrade, msg)
-	case versionUpgrade:
-		if reason, why := d.upgradeRefusal(n, obs); reason != "" {
-			return d.pause(n, reason, why)
-		}
-	default:
-		if why := d.kubernetesSupport(n, obs, false); why != "" {
-			return d.pause(n, ReasonUnsupportedKubernetes, why)
-		}
 	}
 	kp := d.kubernetesPlan(n, obs)
 	if len(kp.downgrades) > 0 {
 		return d.pause(n, ReasonKubernetesDowngrade, kp.downgradeMessage())
 	}
+	// A revision that upgrades both Talos and Kubernetes is refused before
+	// either version is checked against the support matrix: the matrix is
+	// to be checked for the separate revisions.
 	if d.upgradesBoth() {
 		return d.pause(n, ReasonKubernetesWithTalos, msgUpgradesBoth)
 	}
 	if plan == versionUpgrade {
+		if reason, why := d.upgradeRefusal(n, obs); reason != "" {
+			return d.pause(n, reason, why)
+		}
 		// A Kubernetes version that waits for its own upgrade does not stop
 		// the Talos upgrade; it is checked again before the configuration
 		// is applied.
 		return d.upgradePreflight(n, obs)
 	}
+	// The step comes before the support matrix, as for a Talos upgrade.
 	if len(kp.skips) > 0 {
 		return d.pause(n, ReasonKubernetesVersionSkip, kp.skipMessage())
+	}
+	if why := d.kubernetesSupport(n, obs, false); why != "" {
+		return d.pause(n, ReasonUnsupportedKubernetes, why)
 	}
 	if kp.first < stepIndex(d.st.Rollout.KubernetesStep) {
 		// The node needs an earlier step than the rollout is in: a node that
