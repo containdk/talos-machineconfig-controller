@@ -444,26 +444,33 @@ envtest: CRD validation, reconciliation, conditions, watches, lease behaviour.
 
 Fake Talos and Kubernetes clients: timeouts, partial failures, restarts, temporary unavailability, revision change during rollout.
 
-Disposable Talos clusters, created with `talosctl cluster create`, for integration. `make test-e2e` runs them, and `test/e2e/README.md` describes the harness. The Docker provisioner runs anywhere Docker does, but Talos in a container cannot reboot and has no boot ID, so it covers scenarios 1 and 3. The QEMU provisioner needs root and adds 2, and 4 on the worker; the control plane also runs the controller there, so it pauses on the controller-node gate instead of rebooting. The other scenarios are not built yet. Scenarios:
+Disposable Talos clusters, created with `talosctl cluster create`, for integration. `make test-e2e` runs them, and `test/e2e/README.md` describes the harness. The Docker provisioner runs anywhere Docker does, but Talos in a container cannot reboot and has no boot ID, so it covers scenarios 1, 3 and 5. The QEMU provisioner needs root and adds 2, 4 on the workers and the drain blocked by a PodDisruptionBudget in 6; the control plane also runs the controller there, so it pauses on the controller-node gate instead of rebooting.
 
-1. No change.
-1. Non-disruptive change on a worker and on a control plane.
-1. Change that needs a reboot without approval: `ApprovalRequired` is set, nothing is drained or rebooted.
-1. Change that needs a reboot with approval: worker drained, staged, rebooted, verified, uncordoned.
-1. Approval for a stale digest after a new revision: ignored.
-1. PodDisruptionBudget blocks the drain; a VM live migration exceeds the drain timeout.
-1. Node does not return after the reboot.
-1. Controller restart during a drain and during a reboot.
-1. Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses.
-1. Invalid or token-incomplete configuration.
-1. Talos API unavailable; Kubernetes API unavailable.
-1. Controller restart mid-rollout.
-1. New revision during a rollout.
-1. A managed cluster unreachable while the management cluster proceeds.
-1. Two sets targeting one cluster.
-1. Unhealthy nodes exhausting the budget.
-1. Secret rotation between builds.
-1. Topology change: a node added before it is installed, a node removed, a node's address changed.
+Every scenario below is covered at the cheapest layer that proves it.
+Unit means `rollout.Decide` in `internal/rollout`.
+Fakes means the reconciler with envtest, the real `rollout.Decide` and the fake Talos and Kubernetes clients in `internal/controller`; the scenario tests there are named `TestScenario...`.
+A controller restart in the fakes is a new reconciler over the same clients, so everything held in memory is lost.
+
+| # | Scenario | Unit | Fakes | e2e |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | No change. | Yes | Yes | Docker, QEMU |
+| 2 | Non-disruptive change on a worker and on a control plane. | Yes | Worker | QEMU |
+| 3 | Change that needs a reboot without approval: `ApprovalRequired` is set, nothing is drained or rebooted. | Yes | Yes | Docker, QEMU |
+| 4 | Change that needs a reboot with approval: worker drained, staged, rebooted, verified, uncordoned. | Yes | Yes | QEMU |
+| 5 | Approval for a stale digest after a new revision: ignored. | Yes | Yes | Docker, QEMU |
+| 6 | PodDisruptionBudget blocks the drain; a VM live migration exceeds the drain timeout. | Yes | Drain result fed back | QEMU, PodDisruptionBudget only |
+| 7 | Node does not return after the reboot: the node fails, the rollout pauses, the node stays cordoned. | Yes | Yes | No |
+| 8 | Controller restart during a drain and during a reboot: no second cordon, stage or reboot. | Yes | Yes | No |
+| 9 | Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses. | Yes | Yes | QEMU, controller-node gate |
+| 10 | Invalid or token-incomplete configuration: stalled before any Talos call; a rollout already running finishes from its snapshot. | Dry-run rejection | Yes | No |
+| 11 | Talos API unavailable; Kubernetes API unavailable: no write while unreachable, and without the Kubernetes API the budget blocks disruption. | Yes | Yes | No |
+| 12 | Controller restart mid-rollout: a restart before every reconcile still tries and commits once. | Yes | Yes | No |
+| 13 | New revision during a rollout: the pinned rollout finishes, then the new revision rolls out. | Yes | Yes | No |
+| 14 | A managed cluster unreachable while another cluster's set rolls out. | No | Yes | No |
+| 15 | Two sets targeting one cluster: the newer one stalls. | No | Yes | No |
+| 16 | Unhealthy nodes exhausting the budget. | Yes | Yes | No |
+| 17 | Secret rotation between builds: idle, the new digest rolls out; during a rollout, the digest mismatch pauses it. | No | Yes | No |
+| 18 | Topology change: a node added before it is installed, a node removed, a node's address changed. | Added, removed | Yes | No |
 
 ## 15. Repository and structure
 
