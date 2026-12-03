@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
   packages: write
+  # Signed build provenance: an OIDC token for Sigstore, and the attestations
+  # API to store it.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -38,12 +42,24 @@ jobs:
       # moving tag would let a controller with os:admin on every managed cluster
       # change unreviewed.
       - name: Build and push image
+        id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
         with:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ghcr.io/containdk/talos-machineconfig-controller:${{ github.ref_name }}
+          # BuildKit attaches an SPDX SBOM and its own provenance to the image
+          # index.
+          sbom: true
+          provenance: mode=max
+
+      - name: Attest image provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/containdk/talos-machineconfig-controller
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
       - name: Render release manifest
         env:
@@ -52,6 +68,11 @@ jobs:
           kubectl kustomize config/default \
             | sed "s|ghcr.io/containdk/talos-machineconfig-controller:dev|ghcr.io/containdk/talos-machineconfig-controller:${TAG}|" \
             > talos-machineconfig-controller.yaml
+
+      - name: Attest release manifest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: talos-machineconfig-controller.yaml
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3
