@@ -72,11 +72,12 @@ for name in $(docker ps -a --filter label=talos.cluster.name --format '{{.Label 
 done
 
 # Helper containers carry the label; runs before it was added match by name.
+# The pull-through caches keep their volumes, so the next run starts warm.
 containers=$(
 	{
 		docker ps -aq --filter "label=$label" 2>/dev/null
 		docker ps -a --format '{{.ID}} {{.Names}}' 2>/dev/null |
-			awk '$2 ~ /^tmc-.*-(registry|artifacts)$/ {print $1}'
+			awk '$2 ~ /^tmc-.*-(registry|artifacts|cache-.+)$/ {print $1}'
 	} | sort -u
 )
 [[ -z $containers ]] || run docker rm -f $containers

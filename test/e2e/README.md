@@ -78,6 +78,7 @@ To keep the second handover from being taken over before the outage, a Validatin
 - Docker, `talosctl` and `kubectl` on the `PATH`.
 - About 7 GiB of memory free for the three nodes and the helpers, or 10 GiB for the four nodes of `E2E_CONTROL_PLANES=3`.
 - Internet access for the Talos, registry and nginx images, and for QEMU the Image Factory ISO.
+  The nodes need it too, unless `E2E_PULL_THROUGH` is set.
 - For QEMU, QEMU itself and root, which its networking needs on Linux and macOS alike.
   `make test-e2e` runs only the compiled test binary under `sudo`. On Linux, KVM as well.
 
@@ -93,6 +94,7 @@ To keep the second handover from being taken over before the outage, a Validatin
 | `E2E_WORKDIR` | a new temporary directory | Where the talosconfig, kubeconfig, artifacts and diagnostics go. A temporary directory is removed after a passing run. |
 | `E2E_KEEP` | unset | Leave the cluster and helpers running; the log prints how to remove them. |
 | `E2E_NAMESERVERS` | unset | Comma-separated DNS servers for the nodes, such as `1.1.1.1,8.8.8.8`. Set it when the nodes cannot pull their installer because talosctl's DNS forwarder on the gateway does not answer, as on macOS behind a local DNS proxy. |
+| `E2E_PULL_THROUGH` | unset | Pull the nodes' images through caches on the host, so the nodes need no internet access. See section 5.1. |
 | `E2E_UPGRADE_TO` | `v1.14.7` | The Talos release the upgrade step moves the workers to. |
 | `E2E_UPGRADE_DIGEST` | the digest the registry serves for the tag | The digest the upgrade step pins the installer to. The run looks it up anonymously with go-containerregistry; set it when the test host cannot reach the registry. |
 | `E2E_KUBERNETES_FROM` | `1.36.7` | With three control planes, the Kubernetes version the cluster is created with. |
@@ -117,6 +119,22 @@ make test-e2e-clean
 
 It asks for sudo, because QEMU runs as root, and refuses to start while an `e2e.test` process is running.
 It removes only work directories named `tmc-e2e-*` in the temporary directories; a directory given as `E2E_WORKDIR` stays.
+
+### 5.1. Nodes without internet access
+
+A VPN client or a change of network on the host can leave the VMs without a route to the internet while the host and its containers still have one.
+The nodes then never pull their installer, never sync their clock, and never bootstrap; their console logs, `state/<cluster>/*.log` in the work directory, show DNS or pull timeouts for `factory.talos.dev` and `time.cloudflare.com`.
+
+`E2E_PULL_THROUGH=1` removes those dependencies:
+
+- One registry container per upstream the nodes pull from, `factory.talos.dev`, `registry.k8s.io` and `ghcr.io`, runs on the host as a pull-through cache named `<cluster>-cache-<upstream>`.
+  A `RegistryMirrorConfig` document points each upstream at its cache on the gateway's address, so pulls need neither DNS nor a route out.
+  Pulls by digest, as the upgrade's installer is named, go through the caches as well.
+- A `TimeSyncConfig` with `enabled: false` turns off time sync; the node keeps the clock it booted with, which comes from the host.
+- The `DiscoveryServiceConfig` is deleted, so the nodes do not try to reach the discovery service.
+
+The cached images are kept in Docker volumes named `talos-machineconfig-controller-e2e-cache-<upstream>`, so a later run of the same releases pulls nothing from the internet.
+`make test-e2e-clean` leaves them; remove them with `docker volume rm` when the disk space matters.
 
 ## 6. CI
 
