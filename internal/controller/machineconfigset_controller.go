@@ -830,10 +830,14 @@ func (r *MachineConfigSetReconciler) event(set *v1alpha1.MachineConfigSet, warni
 }
 
 // executeMeasured executes one action and records its count and duration.
+// An action handed to the operation runner is recorded when its call
+// returns, by start, not here.
 func (r *MachineConfigSetReconciler) executeMeasured(ctx context.Context, run *actionRun, a rollout.Action) error {
 	start := time.Now()
 	err := run.execute(ctx, a)
-	r.Metrics.action(run.cluster.Name, a.Type, time.Since(start), err)
+	if !errors.Is(err, errStarted) {
+		r.Metrics.action(run.cluster.Name, a.Type, time.Since(start), err)
+	}
 	return err
 }
 

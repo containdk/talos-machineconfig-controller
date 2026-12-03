@@ -92,9 +92,12 @@ Any other reason is reported as `Other`, so a reason added to the code later can
 | `Reboot` | The reboot, including the etcd leadership hand-over before it. |
 | `Pin`, `Unpin` | Saving and deleting a rollout snapshot. |
 | `AcquireLease`, `ReleaseLease` | The cluster's disruption lease. |
+| `HandOver` | The leader giving up leadership to hand the node it runs on to another replica. |
 
 `result` is `success`, `rejected` when the node refused the configuration or the installer exited non-zero, or `error` for anything else, such as an unreachable node.
 The duration buckets run from 50 milliseconds to 5 minutes.
+`PullInstaller` and `Upgrade` run in the operation runner, outside the reconcile: they are counted once the call returns, with the duration of the call, and not when the reconcile starts them.
+A call that a restart or the loss of leadership cuts off counts as `error`.
 
 ## 5. Talos API
 

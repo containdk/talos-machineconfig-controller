@@ -362,3 +362,33 @@ func slicesHasReason(evs []string, reason string) bool {
 	}
 	return false
 }
+
+// An install runs in the operation runner. It counts once, with the result
+// of the call, and its start is not counted as a failure.
+func TestOperationActionsAreMeasuredWhenTheyReturn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		upgradeErr error
+		result     string
+	}{
+		"success":  {result: resultSuccess},
+		"rejected": {upgradeErr: fmt.Errorf("installer: %w", talos.ErrUpgradeFailed), result: resultRejected},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := upgradeFixture(t)
+			f.talos.nodes[workerAddr].upgradeErr = tc.upgradeErr
+			f.decide.answer = withUpgrade(v1alpha1.NodeUpgrading, rollout.ActionUpgrade, rollout.Action{Type: rollout.ActionUpgrade, Node: "w1"})
+			f.mustReconcile()
+			f.finishOperations()
+
+			count := func(result string) float64 {
+				return testutil.ToFloat64(f.r.Metrics.actions.WithLabelValues(clusterName, string(rollout.ActionUpgrade), result))
+			}
+			assert.Equal(t, 1.0, count(tc.result))
+			for _, other := range []string{resultSuccess, resultError, resultRejected} {
+				if other != tc.result {
+					assert.Equal(t, 0.0, count(other), other)
+				}
+			}
+		})
+	}
+}
