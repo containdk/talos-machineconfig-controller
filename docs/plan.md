@@ -29,7 +29,7 @@ Target Talos version is 1.14. Implementation is Go with controller-runtime.
 1. The controller is generic. It has no knowledge of topology, cluster types, patches or the context of the tool that renders them.
 1. One composer. Bootstrap and day 2 produce the configuration through the same code, so the first commit matches what was installed and a re-run changes nothing.
 1. The controller never reboots a node without an approval scoped to the exact change. Given that approval, it drains, reboots and verifies, so the operator decides and the controller executes safely.
-1. Drift correction is reconciliation towards Git; a reboot is a deliberate operator decision, never automatic remediation. tuppr runs upgrades the same way.
+1. Drift correction is reconciliation towards Git; a reboot is a deliberate operator decision, never automatic remediation. An upgrade is the same kind of decision.
 1. One authentication path: the mTLS `talosconfig` each cluster is installed with.
 1. Health gates progression between nodes, including non-disruptive changes.
 1. Reconciliation is idempotent and survives controller restarts.
@@ -352,13 +352,13 @@ On a management cluster with several control planes, the controller prefers to r
 
 ### 9.5. Holds
 
-tuppr and this controller act on the same nodes and know nothing of each other, so the controller holds while tuppr is at work. A `TalosUpgrade` or `KubernetesUpgrade` in the target cluster in any phase other than completed or failed, and not suspended, holds every new step: nothing is dry-run, tried, drained or rebooted until it finishes, while a node already mid-try or mid-reboot finishes. A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in preflight for the upgrade. Both holds show in the node and rollout messages.
+Under `spec.rollout.talosUpgrade: External`, another tool such as tuppr upgrades the nodes, and the holds below keep the two apart. The tuppr hold applies under every policy. tuppr and this controller act on the same nodes and know nothing of each other, so the controller holds while tuppr is at work. A `TalosUpgrade` or `KubernetesUpgrade` in the target cluster in any phase other than completed or failed, and not suspended, holds every new step: nothing is dry-run, tried, drained or rebooted until it finishes, while a node already mid-try or mid-reboot finishes. A node whose Talos version differs from the one its configuration was composed for, read from the installer image tag, waits in preflight for the upgrade. Both holds show in the node and rollout messages.
 
 A Kubernetes version hold sits beside it. tuppr's `KubernetesUpgrade` rewrites the kubelet and control-plane images on the nodes outside Git, so once it completes, a Git copy that lags would downgrade them as a live change. A node whose kubelet version, as its Kubernetes Node reports it, differs from the tag of its composed kubelet image waits in preflight when the composed version is newer, and pauses with the reason `KubernetesDowngrade` when it is older. The composed kube-apiserver, kube-controller-manager and kube-scheduler images of a control plane are held the same way against the version its own kube-apiserver pod runs. The images are read from the v1alpha1 document or the component documents, as written. A configuration that names no image runs Talos's default and holds nothing, unless the node's active configuration names a version, as `upgrade-k8s` writes one: dropping it pauses the node the same way. A version the controller cannot observe holds nothing. Decisions 20 and 22 record why.
 
 tuppr holds for nothing outside itself, so it can start an upgrade during this controller's drain or reboot. Section 17 lists the ways to close that.
 
-A prototype lets the controller do the Talos upgrade itself under `spec.rollout.talosUpgrade: Controller`, decision 23. The version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External`, the default, keeps the hold above.
+Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Kubernetes upgrades move into the controller next, decision 24; until then the Kubernetes version hold applies under both policies.
 
 ## 10. Health checks
 
@@ -492,7 +492,7 @@ The composer binary ships in the same image as the controller, so one tag pins b
 
 ## 16. Out of scope
 
-Talos upgrades (tuppr, decision 20), Kubernetes upgrades (tuppr, until section 17 decides otherwise), provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
+Kubernetes upgrades until they are built, decision 24, provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
 
 ## 17. Open questions
 
@@ -509,10 +509,10 @@ Raised while building the first draft:
 1. Two ideas from the openresearch talos-lifecycle project are not taken yet: an etcd snapshot before every control-plane reboot, which needs a place to put it, and Talos's own cluster health check API as a built-in gate beside the CEL checks.
 1. From the comparison with Omni: an explicit check that a node is in maintenance mode, which today is only kept safe by its configuration read failing, and a per-node hold an operator can set to keep one node out of every rollout.
 
-Raised by the review of tuppr and kangal-patch, decision 20:
+Raised by the review of tuppr and kangal-patch, decision 20, and by decision 24:
 
-1. Whether this controller takes Kubernetes component upgrades over from tuppr. The images are live configuration that is already in Git, and applying them here would stop `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs three things: control planes before workers when a diff changes Kubernetes images, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits a CI pipeline better than the controller. A yes also changes how Contain splits upgrades between tuppr and this controller.
-1. How tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
+1. How the controller upgrades Kubernetes, which decision 24 gives it. The images are live configuration that is already in Git, and applying them here stops `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs an approval for a change of a component's version; one component at a time across the cluster, control planes before workers, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits a CI pipeline better than the controller.
+1. Under `talosUpgrade: External`, how tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
 1. A preflight check against the Talos and Kubernetes support matrix, as kangal-patch has, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller.
 
@@ -530,7 +530,7 @@ Definition of done for release 1: configuration changes merged to `main`, whethe
 
 ## 19. Publishing the project
 
-The intent is to publish the controller under its Apache-2.0 licence once it is more mature. What makes it worth publishing is its scope: tuppr and kangal-patch upgrade Talos versions, and nothing in the community applies Talos machine configuration from Git to running nodes outside a commercial product. Keeping versions with tuppr, decision 20, keeps the project complementary to tuppr instead of competing with it.
+The intent is to publish the controller under its Apache-2.0 licence. What makes it worth publishing is its scope: nothing in the community applies Talos machine configuration from Git to running nodes outside a commercial product. The controller also upgrades Talos, decision 24, and `talosUpgrade: External` leaves that to another tool such as tuppr or kangal-patch. That keeps the project usable beside the upgrade tools the community already runs.
 
 Gates before the repository goes public:
 
@@ -538,35 +538,55 @@ Gates before the repository goes public:
 1. The Kubernetes version hold in section 9.5 is built.
 1. The neutrality work below is done.
 
-Status: the end-to-end tests cover the approval gate and an approved drain and reboot on QEMU, but not the stale approval, a drain blocked by a PodDisruptionBudget, a node that does not return, or an existing cordon. The Kubernetes version hold is built, decision 22. The neutrality work is done except the agent and contributor rules.
+Status:
+
+1. Mostly met. The end-to-end tests on Talos in QEMU cover the approval gate, an ignored approval for another digest, a drain blocked by a PodDisruptionBudget that names the pod, a cordon that survives, an approved drain and reboot of each worker, and the control plane the controller runs on, which it never reboots. A node that does not come back after a reboot is covered by unit tests with fake clients, not yet end to end. The same tests upgrade both workers from Talos 1.14.5 to 1.14.7 under `talosUpgrade: Controller`.
+1. Met: decision 22.
+1. Met: the table below.
 
 | Area | Today | Needed |
 | :--- | :--- | :--- |
 | Token grammar and layout | Done: `docs/contract.md` describes the layout, `node.yaml`, both token families and the cluster Secret; configurations without tokens resolve, and `bootstrap-secrets.yaml` is optional. | Nothing. |
 | Composer | Done: `docs/contract.md` section 6 documents `compose` as one of three ways to produce the layout. | Nothing. |
 | Terms and links | Done: the documentation describes a management cluster that manages Talos clusters, and `docs/contain.md` describes the Contain deployment. | Nothing. |
-| Instance facts | Done: no page names a Contain site, and `config/samples/` holds generic objects. | Nothing. |
+| Instance facts | Done: no page names a Contain site or an internal issue, and `config/samples/` holds generic objects. | Nothing. |
 | Source namespace | Done: `--allowed-source-namespaces`, section 12. | Nothing. |
 | Integration tests | `make test-e2e` creates disposable clusters with `talosctl cluster create`, Docker or QEMU, and adopts what they run. | Nothing for publishing. Section 14 lists the scenarios still to build. |
-| Agent and contributor rules | `AGENTS.md` defers to the containdk workspace and `contain-iaas/AGENTS.md`. | Self-contained contribution rules: commits, comments, testing and the safety rules. |
+| Agent and contributor rules | Done: `AGENTS.md` and `CONTRIBUTING.md` hold every rule a contributor needs, and refer to no internal repository. | Nothing. |
+| Upgrade tool | Done: the controller upgrades Talos, and `External` serves users of another tool, decision 24. | Nothing. |
 | API group | `talos.netic.dk`. | Nothing: it stays, because Netic publishes the project. |
 | Decision record and security notes | Done: the decisions keep their reasoning and say where they follow from the Contain deployment. | Nothing. |
 
-The `component-*` repository that packages the controller for Contain distributions stays internal.
+The repository that packages the controller for Contain distributions stays internal.
 
 The repository itself needs more than neutral text:
 
 | Area | Today | Needed |
 | :--- | :--- | :--- |
-| History | Kept: the decision trail is worth more than a clean start. A `gitleaks` scan of every commit finds only the placeholder secrets bundle in `pkg/machineconfig/placeholder/`, which `.gitleaksignore` records as intended. Older commits name cna1 and an internal Git host. | Nothing beyond a fresh scan just before the switch. |
-| Pull requests and issues | Their text discusses Contain sites and internal repositories. | Read them before the switch; close or edit what should not be public. |
-| Renovate | Extends `local>containdk/renovate-config`, which is internal. | An inline configuration or a public preset. |
-| Community files | None. | `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS`, issue and pull request templates. |
-| Image | No release has been published. | A public GHCR package, signed provenance on release builds. |
+| History | Kept: the decision trail is worth more than a clean start. A `gitleaks` scan of every commit on every branch finds only the placeholder secrets bundle in `pkg/machineconfig/placeholder/`, which `.gitleaksignore` records as intended. Older commits name a Contain site and its internal Git host. | A fresh scan just before the switch. |
+| Branches | The head branches of merged pull requests are still on the remote, and so are their commits. | Delete them before the switch. Their commits stay reachable through the pull requests. |
+| Pull requests and issues | Their text discusses Contain sites, internal issues and internal repositories. | Read them before the switch; edit what should not be public. |
+| Renovate | Done: `renovate.json` is inline and extends only public presets. | Nothing. |
+| Community files | Done: `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS`, issue and pull request templates. | Nothing. |
+| Image | No release has been published. A release build attaches signed build provenance and an SBOM to the image, and signed provenance to the release manifest. | A public GHCR package. |
 | Fork pull requests | Not possible while the repository is internal. | Require approval before workflows run for outside contributors; the `e2e-qemu` label runs a fork's code under `sudo` on a GitHub-hosted runner. |
 | Switch | Not started. | Netic's sign-off, then the visibility change. Both are human steps. |
 
 The project is Netic's, and Netic builds Contain on it. The README may say so in a sentence and link to Contain. The documentation stays about the controller: Contain appears as one way it is deployed, never as a requirement or an advertisement.
+
+### 19.1. Settings to change at the switch
+
+These are repository and organization settings, so a person with admin rights changes them.
+
+1. Actions, fork pull request workflows: require approval for all outside collaborators, not only first-time contributors.
+1. Labels: only people with write access can apply `e2e-qemu`, and it runs a fork's code under `sudo`. Apply it only after reading the fork's change, and remove it after the run, so a later push does not run unreviewed.
+1. Branch protection on `main`: require a pull request with an approving review from a code owner, the CI checks, signed commits and linear history; block force pushes and deletion; include administrators.
+1. Tags: keep the organization ruleset that makes `v*` tags immutable, and restrict who may create them.
+1. Branches: delete the head branches of merged pull requests, and turn on automatic deletion of head branches.
+1. Security: turn on private vulnerability reporting, which `SECURITY.md` points to, Dependabot alerts, secret scanning and push protection.
+1. Packages: make `ghcr.io/containdk/talos-machineconfig-controller` public after the first release, and link it to the repository.
+1. Text: edit the pull request and issue text that names internal sites, issues or repositories, then run `gitleaks git --log-opts="--all" .` once more.
+1. Visibility: change it to public.
 
 [contain]: contain.md
 [decisions]: decisions.md
