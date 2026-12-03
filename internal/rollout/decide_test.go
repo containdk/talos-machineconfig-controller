@@ -1420,7 +1420,7 @@ func TestDecide(t *testing.T) {
 					want: want{rollout: rolloutPaused, nodes: map[string]v1alpha1.NodePhase{"cp1": paused},
 						events: evs(ReasonSingleControlPlane)},
 					check: func(t *testing.T, d Decision) {
-						assert.Equal(t, node(t, d, "cp1").Message, "single control-plane node, reboot it by hand")
+						assert.Equal(t, node(t, d, "cp1").Message, "single control-plane node of the cluster the controller runs in, reboot it by hand")
 					},
 				},
 				{name: "still paused", after: time.Hour,
