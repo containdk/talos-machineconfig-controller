@@ -111,3 +111,7 @@ The rest of the work directory holds the throwaway cluster's secrets bundle, tal
 `.github/workflows/e2e.yaml` runs the Docker job on every pull request and push to `main` that changes Go code, the module files, the `Dockerfile`, the `Makefile`, `config/`, the test harness or the workflow.
 A change to documentation alone runs neither job.
 The QEMU job runs weekly, on `workflow_dispatch`, and on a pull request labelled `e2e-qemu` that changes the same paths.
+GitHub's standard Linux runner has KVM, so it runs QEMU.
+
+The job `QEMU, three control planes` has the same triggers, but runs only when the repository variable `E2E_LARGE_RUNNER` names a runner label.
+Four 2 GiB VMs do not fit in the standard runner of a private repository, so it needs a larger Linux runner with at least 4 CPUs and 16 GB of memory, which an organization administrator creates.
