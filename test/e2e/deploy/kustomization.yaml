@@ -1,19 +1,16 @@
 # The controller as the end-to-end tests install it. The test wraps this
-# directory in a kustomization that sets the image.
+# directory in a kustomization that sets the image and the number of replicas.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../config/default
 patches:
-  # One replica on the control plane: the controller never reboots the node it
-  # runs on, so it has to stay off the worker the tests reboot.
+  # The replicas run on the control planes: the controller never reboots the
+  # node it runs on, so it has to stay off the workers the tests reboot.
   - target:
       kind: Deployment
       name: talos-machineconfig-controller
     patch: |-
-      - op: replace
-        path: /spec/replicas
-        value: 1
       - op: add
         path: /spec/template/spec/nodeSelector
         value:
