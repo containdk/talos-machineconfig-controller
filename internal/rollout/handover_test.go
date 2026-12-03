@@ -46,7 +46,7 @@ func handedOver() []step {
 func successor(id string, leading time.Time) func(in *Input) {
 	return func(in *Input) {
 		in.Cluster.ControllerNode = "w2"
-		in.Replica = Replica{Identity: id, LeadingSince: leading, LeaseDuration: leaderLease, Standbys: []string{"c"}}
+		in.Replica = Replica{Identity: id, LeadingSince: leading, LeaseDuration: leaderLease, Standbys: []string{"c"}, Adopting: true}
 	}
 }
 

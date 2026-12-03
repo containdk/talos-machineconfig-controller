@@ -650,6 +650,13 @@ spec:
                     - reason
                     - since
                     type: object
+                  kubernetesAPIUnavailableSince:
+                    description: |-
+                      KubernetesAPIUnavailableSince is when the target cluster's Kubernetes
+                      API was first seen not answering while a node was in progress. An
+                      outage that lasts holds the rollout.
+                    format: date-time
+                    type: string
                   kubernetesStep:
                     description: |-
                       KubernetesStep is the step of the Kubernetes upgrade this rollout is

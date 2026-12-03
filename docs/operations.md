@@ -163,7 +163,7 @@ The controller acts on a value once, and records it in `status.lastHandledResume
 Any new value works.
 
 A rollout with `status.rollout.hold` set is held, not paused: it does not continue on its own when the cause clears, and only a resume ends it.
-The hold names its reason and since when; section 16 describes the hold after a handover.
+The hold names its reason and since when; sections 16 and 17 describe the holds.
 
 ## 7. Suspend and unsuspend
 
@@ -202,6 +202,7 @@ The controller uncordons only nodes it cordoned itself, and records that in `cor
 ## 9. A single control plane on the controller's own cluster
 
 When the cluster the controller runs on has one control-plane node, the controller never reboots that node.
+A cluster the controller reaches through a kubeconfig is different: its only control plane is drained, staged and rebooted with the rollout's approval, and its Kubernetes API is down while it does, as section 17 describes.
 The controller and the Kubernetes API it depends on would go down together.
 A rollout that needs a reboot of it always pauses before the reboot, and the node message says why.
 
@@ -402,5 +403,45 @@ Three outcomes need an operator:
   The node goes through its gates again and is drained by the replica now leading, unless that replica runs on it, in which case it is handed over again.
 
 The only control plane of the cluster the controller runs on is never handed over: section 9 still applies.
+
+## 17. A rollout held after an outage or a restart
+
+The controller holds a rollout when it cannot see what happened to a node in progress.
+The rollout phase is `Paused`, `Stalled` is true with the hold's reason, and `status.rollout.hold` says since when:
+
+```shell
+kubectl -n talos-system get mcs workload -o jsonpath='{.status.rollout.hold}{"\n"}'
+```
+
+| Reason | Means |
+| :--- | :--- |
+| `KubernetesAPIOutage` | The cluster's Kubernetes API did not answer for 30 seconds while a node was being tried, drained, staged, upgraded, rebooted or verified. The rollout stays held after the API returns. |
+| `TakeoverUnverified` | The controller process changed while a node was being drained, staged, upgraded, rebooted or brought back, as after a restart, a rolling update of the controller, or an outage of the management cluster's own API. The new process cannot tell whether the old one was cut off. |
+| `HandoverUnverified` | Section 16. |
+
+Nothing is sent to any node while the rollout is held, and a node the controller cordoned stays cordoned.
+To continue:
+
+1. Find the node in the message, and its phase and `lastAction` in `status.nodes[]`.
+1. Check that the cluster's Kubernetes API answers and the cluster is healthy:
+
+    ```shell
+    kubectl --kubeconfig <cluster kubeconfig> get nodes
+    talosctl -n <address> health
+    ```
+
+1. Check the node against its phase.
+   A node in `Draining` still has pods to move; the drain continues where it stopped.
+   A node in `Staging`, `Upgrading` or `Rebooting` may have rebooted already; compare `talosctl -n <address> get machinestatus` and the boot ID with `status.nodes[].bootID`.
+   A node that will not come back needs the recovery in section 8 first.
+1. Resume as in section 6.
+   Every node in progress gets its full phase timeout again, counted from the resume, and goes on from its phase: a reboot that already happened is recognised by the new boot ID and is not issued again.
+
+The controller continues without a resume in two cases.
+A handover it verifies, section 16, and the reboot of the only control plane of a cluster it reaches through a kubeconfig.
+While that node reboots and recovers, its cluster's API is down, and the controller expects that until the node's reboot or health timeout; a controller process that starts meanwhile waits for the node and continues once it runs the target configuration and Talos version.
+An outage shorter than 30 seconds, such as a virtual IP moving between control planes, holds nothing.
+
+Upgrade the controller itself between rollouts: a rolling update of its Deployment while a node is drained or rebooted holds that rollout.
 
 [samples]: ../config/samples/

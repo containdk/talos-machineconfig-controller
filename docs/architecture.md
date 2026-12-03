@@ -186,6 +186,17 @@ The replica that takes over continues only when the record names it and it took 
 Otherwise it sets `status.rollout.hold` and waits for a resume.
 Without a replica on another node the node pauses with `ControllerNode` before its drain.
 
+### 8.2. Holds after an outage or a change of leader
+
+A hold in `status.rollout.hold` stops a rollout until a resume; unlike a pause, it is not re-evaluated.
+Three things set one, decisions 37 to 39 in [decisions.md][decisions]:
+
+- `HandoverUnverified`: a replica found a handover it cannot verify.
+- `TakeoverUnverified`: a process deciding a set for the first time found a node in a disruptive phase, and could not verify a handover or the expected reboot of the only control plane of a cluster it reaches from outside. The reconciler keeps the sets it has settled in memory, so every new process starts over.
+- `KubernetesAPIOutage`: the target cluster's Kubernetes API did not answer for 30 seconds while a node was in progress. The outage starts in `status.rollout.kubernetesAPIUnavailableSince`. The only control plane of a cluster the controller reaches from outside takes the API down while it reboots, and that outage is expected.
+
+A resume clears the hold and gives every node in progress its full phase timeout again.
+
 ## 9. Multi-cluster behaviour
 
 Each `TalosCluster` has its own credentials, clients, lease and progress.

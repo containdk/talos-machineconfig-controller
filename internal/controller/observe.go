@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -285,13 +287,16 @@ func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1
 
 	// Without the Kubernetes API, assume every node is unavailable so the budget blocks disruption.
 	c.Unavailable = allNodeNames(ds)
+	c.KubernetesAPIDown = obs.Kube == nil
 	if obs.Kube != nil {
 		if un, err := obs.Kube.UnavailableNodes(ctx); err != nil {
 			log.Error(err, "listing unavailable nodes")
+			c.KubernetesAPIDown = notAnswering(err)
 		} else {
 			c.Unavailable = un
 		}
 	}
+	c.Remote = tc.Spec.KubeconfigSecretRef != nil
 
 	c.EtcdMembers, c.EtcdHealthyMembers = r.etcdCounts(ctx, ds, obs)
 
@@ -335,6 +340,17 @@ func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1
 		c.Holds = upgradeHolds(ctx, obs.Reader)
 	}
 	return c
+}
+
+// notAnswering reports whether a failed request means the Kubernetes API is
+// down: no answer at all, or an API server that answers it cannot serve.
+// A refusal such as Forbidden is an answer.
+func notAnswering(err error) bool {
+	var st apierrors.APIStatus
+	if errors.As(err, &st) {
+		return st.Status().Code >= http.StatusInternalServerError
+	}
+	return true
 }
 
 // etcdCounts lists members from the first reachable control plane and counts
