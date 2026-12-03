@@ -11,7 +11,9 @@ const (
 	AnnotationResume = "talos.netic.dk/resume"
 
 	// AnnotationApproveReboot is the break-glass approval path. Its value is a rollout
-	// digest. The approval committed in spec.rollout.approvedReboot is the normal path.
+	// digest, optionally followed by a slash and an approval ID, as in
+	// sha256:<hex>/<id>. The approval committed in spec.rollout.approvedReboot
+	// is the normal path.
 	AnnotationApproveReboot = "talos.netic.dk/approve-reboot"
 
 	// AnnotationHoldNodes is the break-glass hold: a comma-separated list of
@@ -106,11 +108,34 @@ type SourceReference struct {
 	Namespace string `json:"namespace,omitempty"`
 }
 
-// RebootApproval approves the disruptive part of exactly one rollout.
+// RebootApproval approves the disruptive part of one run of one rollout.
 type RebootApproval struct {
 	// Digest is the rollout digest reported in the ApprovalRequired condition.
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
 	Digest string `json:"digest"`
+
+	// ID tells one approval of a digest from another. An approval applies to
+	// one run of its rollout: once a run has used it, a later run of the same
+	// digest, such as one started by drift, needs an approval with a new ID.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`
+	// +optional
+	ID string `json:"id,omitempty"`
+}
+
+// ApprovalClaim records that a rollout run uses an approval. The controller
+// sets it right before the first step the approval admits, and writes the
+// same record to the META partition of each node before it disrupts that
+// node, so the use outlives a restore of the cluster that holds this status.
+type ApprovalClaim struct {
+	// Digest of the approval.
+	Digest string `json:"digest"`
+	// ID of the approval, empty for an approval without one.
+	// +optional
+	ID string `json:"id,omitempty"`
+	// Run identifies this use of the approval.
+	Run string `json:"run"`
+	// ClaimedAt is when the run first used the approval.
+	ClaimedAt metav1.Time `json:"claimedAt"`
 }
 
 // DrainPolicy controls node draining before a reboot.
@@ -315,6 +340,10 @@ type RolloutStatus struct {
 	// in. Empty for a rollout that upgrades no Kubernetes component.
 	// +optional
 	KubernetesStep KubernetesStep `json:"kubernetesStep,omitempty"`
+
+	// Approval is the approval this run uses, once it has used one.
+	// +optional
+	Approval *ApprovalClaim `json:"approval,omitempty"`
 
 	// +optional
 	CurrentNode string `json:"currentNode,omitempty"`

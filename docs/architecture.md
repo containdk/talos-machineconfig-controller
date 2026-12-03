@@ -98,7 +98,7 @@ During a try the active slot matches and the persisted one does not; after a sta
 
 A rollout starts when the desired configuration differs from what a node runs.
 It is identified by its digest: sha256 over the sorted node names and the digests of their resolved configurations.
-An approval names this digest.
+An approval names this digest, and applies to one run of the rollout: the nodes record its use in their META partitions, outside the etcd that holds the status, [decisions.md][decisions] entry 32.
 
 Nodes are handled one at a time.
 Workers come before control planes, and within each role nodes are sorted by name.
@@ -112,7 +112,7 @@ The phases of a node in a rollout:
 | :--- | :--- | :--- |
 | `Pending` | Waits for its turn and for the cooldown after the previous node. | It is the next node in order. |
 | `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. Under `kubernetesUpgrade: Controller`, a revision that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade`, and a Kubernetes version more than one minor release ahead with `KubernetesVersionSkip`. An unsupported Kubernetes version pauses with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
-| `AwaitingApproval` | The change needs a reboot, or moves a Kubernetes component to another version, and the rollout digest is not approved. | `spec.rollout.approvedReboot.digest` names the digest. |
+| `AwaitingApproval` | The change needs a reboot, or moves a Kubernetes component to another version, and the rollout digest is not approved, or its approval was used by another run. | `spec.rollout.approvedReboot` names the digest with an ID no node records as used by another run. The run then claims the approval in `status.rollout.approval`, and the controller records the claim in a node's META partition before it disrupts that node. |
 | `Applying` | The configuration is active in `try` mode, with a timeout that covers verification. | The active slot matches. |
 | `Verifying` | Talos health, node readiness, the API server on a control plane, etcd health and the CEL checks hold for the stabilisation period. | The period passed. A node that reverted its try fails here. |
 | `Committing` | The same bytes are applied in `no-reboot` mode, which persists them and cancels the try timer. | Both slots match. |
@@ -135,6 +135,7 @@ A node that is already in sync in both slots is `InSync` and takes no part.
 The health gate runs after every node, disruptive or not, and has to hold for the stabilisation period before the node commits or completes.
 After a node completes, the next one waits for `spec.rollout.cooldown`.
 On a failed health check, a blocked drain, a rejected dry run or a node that does not return, the rollout pauses and waits for an operator.
+Action results feed the next decision through `lastAction`: a rejection stops the node at once, and a transport failure is retried at most three times before the node fails, [decisions.md][decisions] entry 33.
 
 ### 6.1. Kubernetes upgrades
 
@@ -160,6 +161,7 @@ A node that needs an earlier step than the rollout is in, such as a control plan
 When a rollout starts, the controller saves the tokenized configurations of every node in a ConfigMap owned by the `MachineConfigSet`, and records its name in `status.rollout.snapshotName`.
 The rollout then continues from the snapshot, never from a newer revision.
 A revision that arrives during a rollout waits until the rollout ends.
+The exception is a rollout paused for a reason its own configuration causes, such as a dry run the node rejected: while no node is in the middle of a change, a newer revision with another digest replaces it, [decisions.md][decisions] entry 34.
 
 The snapshot holds tokenized configuration only, the same content that is in Git, so it stores no secret.
 Tokens are resolved again from the cluster Secret on every reconcile.

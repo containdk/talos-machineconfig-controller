@@ -135,6 +135,21 @@ type Observation struct {
 	// Kubernetes step could not be built for the node, without
 	// configuration content. InSync and PersistedInSync are then false.
 	StepError string
+
+	// ApprovalRecords are the approval uses recorded in the node's META
+	// partition. The controller reads them only while an approval for the
+	// desired digest is in effect.
+	ApprovalRecords []ApprovalRecord
+	// ApprovalKeyForeign is true when the META key the controller records
+	// approval uses in holds a value it did not write.
+	ApprovalKeyForeign bool
+}
+
+// ApprovalRecord is one use of an approval, as recorded on a node.
+type ApprovalRecord struct {
+	Digest string
+	ID     string
+	Run    string
 }
 
 // ClusterObservation is what the controller saw of the cluster as a whole.
@@ -171,6 +186,8 @@ type Input struct {
 	// ApprovedDigest is the approval in effect: spec.rollout.approvedReboot.digest,
 	// or the break-glass annotation. Empty means none.
 	ApprovedDigest string
+	// ApprovalID is the ID of that approval, empty when it has none.
+	ApprovalID string
 	// ResumeRequested is true when the resume annotation has a new value.
 	ResumeRequested bool
 	// Held maps each node an operator holds out of rollouts to where the
@@ -182,6 +199,10 @@ type Input struct {
 	// Desired is the source's desired state. While a rollout is active the
 	// controller passes the pinned snapshot's desired state instead.
 	Desired Desired
+	// Newer is the revision and digest the source serves while a paused
+	// rollout is pinned to an older one, when its digest differs. Decide
+	// replaces the paused rollout with it when that is safe. Empty otherwise.
+	Newer Desired
 	// Nodes maps node name to its observation. A node missing here was not observed.
 	Nodes   map[string]Observation
 	Cluster ClusterObservation
@@ -234,6 +255,17 @@ const (
 	// ActionUncordon uncordons the node.
 	ActionUncordon ActionType = "Uncordon"
 )
+
+// Disrupts reports whether an action of this type changes or disrupts a
+// node under the rollout's approval when it is not a plain live change. The
+// controller records the approval's use on the node before running one.
+func (t ActionType) Disrupts() bool {
+	switch t {
+	case ActionCordon, ActionDrainStep, ActionApplyStaged, ActionUpgrade, ActionReboot:
+		return true
+	}
+	return false
+}
 
 // Action is one side effect.
 type Action struct {

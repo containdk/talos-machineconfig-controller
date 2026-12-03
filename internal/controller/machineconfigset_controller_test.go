@@ -239,7 +239,9 @@ func hasEvent(evs []string, prefix string) bool {
 	return slices.ContainsFunc(evs, func(e string) bool { return strings.HasPrefix(e, prefix) })
 }
 
-// progressing answers Decide with an active rollout on w1 and the given actions.
+// progressing answers Decide with an active rollout on w1 and the given
+// actions. The rollout has claimed an approval, as Decide does before it
+// emits a disruptive action.
 func progressing(actions ...rollout.Action) func(rollout.Input) rollout.Decision {
 	return func(in rollout.Input) rollout.Decision {
 		st := in.Status
@@ -248,6 +250,7 @@ func progressing(actions ...rollout.Action) func(rollout.Input) rollout.Decision
 			Digest:      in.Desired.Digest,
 			Phase:       v1alpha1.RolloutProgressing,
 			CurrentNode: "w1",
+			Approval:    &v1alpha1.ApprovalClaim{Digest: in.Desired.Digest, Run: "1", ClaimedAt: metav1.NewTime(in.Now)},
 		}
 		if in.Status.Rollout != nil {
 			st.Rollout.SnapshotName = in.Status.Rollout.SnapshotName
@@ -600,7 +603,7 @@ func TestActiveRolloutUsesSnapshot(t *testing.T) {
 	name, err := f.snaps.Save(f.ctx, f.get(setName), f.desiredDigest(), source.Snapshot{Revision: "rev1", Nodes: f.nodes})
 	require.NoError(t, err)
 	f.setStatus(func(st *v1alpha1.MachineConfigSetStatus) {
-		st.Rollout = &v1alpha1.RolloutStatus{Revision: "rev1", Digest: f.desiredDigest(), SnapshotName: name, Phase: v1alpha1.RolloutPaused}
+		st.Rollout = &v1alpha1.RolloutStatus{Revision: "rev1", Digest: f.desiredDigest(), SnapshotName: name, Phase: v1alpha1.RolloutProgressing}
 	})
 	f.fetcher.set("rev2", nil)
 	createGitRepository(t, f.ns, "repo", "rev2")
@@ -610,10 +613,40 @@ func TestActiveRolloutUsesSnapshot(t *testing.T) {
 	in := f.decide.last()
 	assert.Equal(t, in.Desired.Revision, "rev1")
 	assert.Equal(t, in.Desired.Digest, f.desiredDigest())
+	assert.Empty(t, in.Newer, "only a paused rollout is offered the newer revision")
 	c := condition(f.get(setName), v1alpha1.ConditionSourceReady)
 	require.NotNil(t, c)
 	assert.Equal(t, c.Reason, reasonWaitingForRollout)
 	assert.Contains(t, c.Message, "rev2 waits")
+}
+
+func TestPausedRolloutIsOfferedTheNewerRevision(t *testing.T) {
+	f := newFixture(t)
+	name, err := f.snaps.Save(f.ctx, f.get(setName), f.desiredDigest(), source.Snapshot{Revision: "rev1", Nodes: f.nodes})
+	require.NoError(t, err)
+	f.setStatus(func(st *v1alpha1.MachineConfigSetStatus) {
+		st.Rollout = &v1alpha1.RolloutStatus{Revision: "rev1", Digest: f.desiredDigest(), SnapshotName: name, Phase: v1alpha1.RolloutPaused}
+	})
+	pinned := f.desiredDigest()
+	f.nodes = slices.Clone(f.nodes)
+	f.nodes[1].Tokenized = []byte("cfg-w1-fixed")
+	f.fetcher.set("rev2", f.nodes)
+	createGitRepository(t, f.ns, "repo", "rev2")
+
+	f.mustReconcile()
+	in := f.decide.last()
+	assert.Equal(t, "rev1", in.Desired.Revision, "the pinned rollout is still what Decide runs")
+	assert.Equal(t, pinned, in.Desired.Digest)
+	assert.Equal(t, rollout.Desired{Revision: "rev2", Digest: f.desiredDigest()}, in.Newer)
+
+	// A newer revision that cannot be loaded leaves the paused rollout alone.
+	f.fetcher.mu.Lock()
+	f.fetcher.err = errors.New("artifact gone")
+	f.fetcher.mu.Unlock()
+	f.mustReconcile()
+	in = f.decide.last()
+	assert.Equal(t, "rev1", in.Desired.Revision)
+	assert.Empty(t, in.Newer)
 }
 
 func TestMissingSnapshot(t *testing.T) {
@@ -784,8 +817,42 @@ func TestApproval(t *testing.T) {
 			s.Annotations = map[string]string{v1alpha1.AnnotationApproveReboot: stale}
 		})
 		f.mustReconcile()
-		assert.Equal(t, f.decide.last().ApprovedDigest, stale)
+		assert.Empty(t, f.decide.last().ApprovedDigest)
 		assert.False(t, hasEvent(f.events(), "Warning "+reasonBreakGlassApproval))
+	})
+
+	t.Run("spec with an ID", func(t *testing.T) {
+		f := newFixture(t)
+		digest := f.desiredDigest()
+		f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+			s.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest, ID: "change-42"}
+		})
+		f.mustReconcile()
+		assert.Equal(t, digest, f.decide.last().ApprovedDigest)
+		assert.Equal(t, "change-42", f.decide.last().ApprovalID)
+	})
+
+	t.Run("annotation gives the spec's digest a new ID", func(t *testing.T) {
+		f := newFixture(t)
+		digest := f.desiredDigest()
+		f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+			s.Spec.Rollout.ApprovedReboot = &v1alpha1.RebootApproval{Digest: digest}
+			s.Annotations = map[string]string{v1alpha1.AnnotationApproveReboot: digest + "/again"}
+		})
+		f.mustReconcile()
+		assert.Equal(t, digest, f.decide.last().ApprovedDigest)
+		assert.Equal(t, "again", f.decide.last().ApprovalID)
+		assert.True(t, hasEvent(f.events(), "Warning "+reasonBreakGlassApproval+" break-glass approval used for digest "+digest+` with ID "again"`))
+	})
+
+	t.Run("annotation with an invalid ID is ignored", func(t *testing.T) {
+		f := newFixture(t)
+		digest := f.desiredDigest()
+		f.updateSet(func(s *v1alpha1.MachineConfigSet) {
+			s.Annotations = map[string]string{v1alpha1.AnnotationApproveReboot: digest + "/no spaces"}
+		})
+		f.mustReconcile()
+		assert.Empty(t, f.decide.last().ApprovedDigest)
 	})
 }
 

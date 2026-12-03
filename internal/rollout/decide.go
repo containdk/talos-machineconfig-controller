@@ -54,7 +54,12 @@ const (
 	ReasonNodeUpgraded     = "NodeUpgraded"
 	ReasonRebootReissued   = "RebootReissued"
 	ReasonApprovalRequired = "ApprovalRequired"
-	ReasonDiffOnly         = "DiffOnly"
+	// ReasonApprovalUsed marks a run using an approval, and an approval
+	// that an earlier run used.
+	ReasonApprovalUsed = "ApprovalUsed"
+	// ReasonRolloutReplaced marks a paused rollout replaced by a newer revision.
+	ReasonRolloutReplaced = "RolloutReplaced"
+	ReasonDiffOnly        = "DiffOnly"
 	// ReasonKubernetesStep marks a rollout moving to the next step of a
 	// Kubernetes upgrade.
 	ReasonKubernetesStep = "KubernetesUpgradeStep"
@@ -97,6 +102,9 @@ const (
 	// ReasonIntermediateConfig means the intermediate configuration of a
 	// Kubernetes upgrade step could not be built, or is not a live change.
 	ReasonIntermediateConfig = "IntermediateConfigFailed"
+	// ReasonApprovalRecord means the META key the controller records
+	// approval uses in holds a value it did not write.
+	ReasonApprovalRecord = "ApprovalRecordUnavailable"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the
@@ -167,6 +175,9 @@ type decider struct {
 	// replan is a Kubernetes step a node needs before the one the rollout
 	// is in. runActive moves the rollout back to it.
 	replan v1alpha1.KubernetesStep
+	// replaced says why a paused rollout was replaced by a newer revision in
+	// this decision, or is empty.
+	replaced string
 }
 
 // Decide returns the next status and actions. See the package documentation.
@@ -181,6 +192,7 @@ func Decide(in Input) Decision {
 	d.syncNodes()
 	if d.active() {
 		d.runActive()
+		d.replaceIfPaused()
 	} else {
 		d.runIdle()
 	}

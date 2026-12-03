@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/safe"
+	"github.com/cosi-project/runtime/pkg/state"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/durationpb"
 
@@ -471,6 +472,39 @@ func upgradeResult(recv func() (*machineapi.LifecycleServiceUpgradeResponse, err
 func (c *client) Reboot(ctx context.Context, node string) error {
 	return c.call(ctx, node, "reboot", func(ctx context.Context, tc *talosclient.Client) error {
 		return tc.Reboot(ctx)
+	})
+}
+
+// MetaValue reads the MetaKey resource of the key. Talos creates the
+// resource only for a key that holds a value.
+func (c *client) MetaValue(ctx context.Context, node string, key uint8) (string, bool, error) {
+	var (
+		value string
+		found bool
+	)
+
+	err := c.call(ctx, node, "read meta key", func(ctx context.Context, tc *talosclient.Client) error {
+		r, err := safe.StateGetByID[*runtimeres.MetaKey](ctx, tc.COSI, runtimeres.MetaKeyTagToID(key))
+		if err != nil {
+			if state.IsNotFoundError(err) {
+				return nil
+			}
+
+			return err
+		}
+
+		value, found = r.TypedSpec().Value, true
+
+		return nil
+	})
+
+	return value, found, err
+}
+
+// WriteMeta writes the key through MachineService.MetaWrite.
+func (c *client) WriteMeta(ctx context.Context, node string, key uint8, value []byte) error {
+	return c.call(ctx, node, "write meta key", func(ctx context.Context, tc *talosclient.Client) error {
+		return tc.MetaWrite(ctx, key, value)
 	})
 }
 
