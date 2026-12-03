@@ -22,8 +22,15 @@ Contain does not allow automated remediation that reboots infrastructure, which 
 
 ## 3. Upgrades
 
-Contain upgrades Talos with [tuppr][tuppr], as [decisions.md][decisions] entry 20 describes.
-The Talos version is one input in Git, written into both the composed configuration and the `TalosUpgrade`, so the two cannot disagree.
+Contain upgrades Talos with the controller, under `spec.rollout.talosUpgrade: Controller`, as [decisions.md][decisions] entry 24 describes.
+The Talos version is one input in Git, which the rendering step writes into the installer image of the composed configuration.
+A new version reaches one cluster at a time: the management cluster first, then each hypervisor cluster.
+Each step is a reviewed pull request, and the upgrade waits for an approval of its digest like any reboot.
+
+Contain will upgrade Kubernetes with the controller as well, once it is built.
+Until then, the Kubernetes version hold of entry 22 keeps a configuration for a new Kubernetes version from reaching a node early.
+
+Earlier, Contain upgraded Talos with [tuppr][tuppr], as entry 20 describes.
 
 [contract]: contract.md
 [decisions]: decisions.md

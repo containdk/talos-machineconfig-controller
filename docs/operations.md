@@ -226,7 +226,7 @@ A node mid-try is still committed and a node mid-reboot is still recovered; noth
 A node whose Talos version is not the one its configuration was composed for waits in `Preflight` with the message `node runs Talos <version> and the configuration was composed for <version>; waiting for the upgrade`.
 `status.nodes[].talosVersion` shows what the node reported.
 
-With `spec.rollout.talosUpgrade: Controller`, experimental and a prototype for KUBERNETES-3832, the controller upgrades such a node itself instead of waiting, when Git names a newer version.
+With `spec.rollout.talosUpgrade: Controller`, the supported upgrade path, the controller upgrades such a node itself instead of waiting, when Git names a newer version.
 Before the first drain of the rollout it pulls the installer on every node that needs it; a pull that fails three times pauses the rollout with reason `InstallerPullFailed` and upgrades no node.
 The upgrade needs the same approval as a reboot: the node waits in `AwaitingApproval`, and `RebootRequired` names `machine.install.image` or `UnattendedInstallConfig/installer.image`.
 Once approved, the node is drained, `Upgrading` installs the new version into the inactive boot slot, and the node reboots into it.

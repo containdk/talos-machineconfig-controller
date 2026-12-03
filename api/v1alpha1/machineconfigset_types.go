@@ -47,7 +47,7 @@ const (
 	// A node on another version waits in Preflight until it has been upgraded.
 	TalosUpgradeExternal TalosUpgradePolicy = "External"
 	// TalosUpgradeController upgrades the node itself, under the same approval
-	// and gates as a reboot. Experimental: a prototype for KUBERNETES-3832.
+	// and gates as a reboot.
 	TalosUpgradeController TalosUpgradePolicy = "Controller"
 )
 
