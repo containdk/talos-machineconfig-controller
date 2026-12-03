@@ -32,6 +32,34 @@ var versionTag = regexp.MustCompile(`:v\d+\.\d+\.\d+[^/]*$`)
 // schematic, as a site does when it bumps the Talos version in Git.
 func upgradePatch(t *testing.T, target string) string {
 	t.Helper()
+	next, unattended := installerTarget(t, target)
+	// One v1alpha1 patch document carries both machine fields.
+	if !unattended {
+		return liveChange + fmt.Sprintf("---\nmachine:\n  env:\n    E2E_MARKER: reboot\n  install:\n    image: %s\n", next)
+	}
+	return rebootChange + "---\n" + unattendedInstaller(next)
+}
+
+// installerPatch returns a patch that changes only the installer to target,
+// which needs a Talos upgrade and nothing else.
+func installerPatch(t *testing.T, target string) string {
+	t.Helper()
+	next, unattended := installerTarget(t, target)
+	if !unattended {
+		return fmt.Sprintf("machine:\n  install:\n    image: %s\n", next)
+	}
+	return unattendedInstaller(next)
+}
+
+func unattendedInstaller(image string) string {
+	return fmt.Sprintf("apiVersion: v1alpha1\nkind: UnattendedInstallConfig\ninstaller:\n  image: %s\n", image)
+}
+
+// installerTarget returns the installer the adopted configurations name with
+// its tag moved to target and pinned by digest, and whether the patch has to
+// go into an UnattendedInstallConfig rather than machine.install.
+func installerTarget(t *testing.T, target string) (string, bool) {
+	t.Helper()
 	var image string
 	for _, n := range env.nodes {
 		img, err := machineconfig.InstallerImage(env.adopted[n.Name])
@@ -61,11 +89,7 @@ func upgradePatch(t *testing.T, target string) string {
 		}
 	}
 	t.Logf("adopted configuration: UnattendedInstallConfig=%t, machine.install.image=%t", unattended, v1alpha1Image)
-	// One v1alpha1 patch document carries both machine fields.
-	if v1alpha1Image && !unattended {
-		return liveChange + fmt.Sprintf("---\nmachine:\n  env:\n    E2E_MARKER: reboot\n  install:\n    image: %s\n", next)
-	}
-	return rebootChange + fmt.Sprintf("---\napiVersion: v1alpha1\nkind: UnattendedInstallConfig\ninstaller:\n  image: %s\n", next)
+	return next, unattended || !v1alpha1Image
 }
 
 // installerDigest returns the digest the upgrade's installer is pinned to,

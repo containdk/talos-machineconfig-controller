@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
@@ -105,13 +106,24 @@ endpoints:
 		return err
 	}
 
+	// One control plane runs the controller beside two workers to reboot.
+	// Three keep etcd quorum through a control plane's reboot; one worker is
+	// enough to drain before them, and each extra node costs 2 GiB.
+	workers := "2"
+	if e.controlPlanes > 1 {
+		workers = "1"
+	}
 	args := append(e.prov.createArgs(e),
 		"--name", e.name,
 		"--state", e.stateDir(),
 		"--talosconfig-destination", e.talosconfig,
-		"--workers", "2",
+		"--workers", workers,
 		"--config-patch", "@"+patchFile,
 	)
+	// talosctl cluster create docker has no --controlplanes; only QEMU runs three.
+	if e.controlPlanes > 1 {
+		args = append(args, "--controlplanes", strconv.Itoa(e.controlPlanes), "--kubernetes-version", e.kubernetesFrom)
+	}
 	// talosctl merges the new cluster into $KUBECONFIG and switches its
 	// current context; keep it out of the user's own kubeconfig.
 	envs := []string{"KUBECONFIG=" + filepath.Join(e.dir, "talosctl-kubeconfig")}

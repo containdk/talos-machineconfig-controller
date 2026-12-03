@@ -50,20 +50,24 @@ test: setup-envtest ## Run all tests with the race detector against envtest.
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 		go test -race ./...
 
-# E2E_PROVISIONER=qemu adds the reboot scenarios. QEMU networking needs root,
-# so only the compiled test binary runs under sudo. See test/e2e/README.md.
+# E2E_PROVISIONER=qemu adds the reboot scenarios, and with E2E_CONTROL_PLANES=3
+# the upgrades of a cluster with three control planes. QEMU networking needs
+# root, so only the compiled test binary runs under sudo. See test/e2e/README.md.
 E2E_PROVISIONER ?= docker
+E2E_CONTROL_PLANES ?= 1
+E2E_TIMEOUT ?= $(if $(filter 3,$(E2E_CONTROL_PLANES)),150m,60m)
 # Some sudo implementations ignore -E, so the settings are passed by name.
 E2E_SUDO := $(if $(filter qemu,$(E2E_PROVISIONER)),sudo,)
 E2E_ENV = PATH="$$PATH" E2E_PROVISIONER=$(E2E_PROVISIONER) E2E_WORKDIR=$(E2E_WORKDIR) \
 	E2E_KEEP=$(E2E_KEEP) E2E_CLUSTER_NAME=$(E2E_CLUSTER_NAME) E2E_SUBNET=$(E2E_SUBNET) \
 	E2E_NAMESERVERS=$(E2E_NAMESERVERS) E2E_UPGRADE_TO=$(E2E_UPGRADE_TO) \
-	E2E_UPGRADE_DIGEST=$(E2E_UPGRADE_DIGEST)
+	E2E_UPGRADE_DIGEST=$(E2E_UPGRADE_DIGEST) E2E_CONTROL_PLANES=$(E2E_CONTROL_PLANES) \
+	E2E_KUBERNETES_FROM=$(E2E_KUBERNETES_FROM) E2E_KUBERNETES_TO=$(E2E_KUBERNETES_TO)
 
 .PHONY: test-e2e
 test-e2e: ## Run the end-to-end tests against a disposable Talos cluster.
 	go test -c -tags e2e -o bin/e2e.test ./test/e2e
-	cd test/e2e && $(E2E_SUDO) env $(E2E_ENV) ../../bin/e2e.test -test.v -test.count=1 -test.timeout=60m
+	cd test/e2e && $(E2E_SUDO) env $(E2E_ENV) ../../bin/e2e.test -test.v -test.count=1 -test.timeout=$(E2E_TIMEOUT)
 
 ##@ Build
 

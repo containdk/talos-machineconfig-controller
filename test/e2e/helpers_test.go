@@ -70,6 +70,9 @@ func newKubeClient(kubeconfig string) (client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The outage scenarios drop packets to the API, and a request without a
+	// timeout would wait for TCP to give up.
+	cfg.Timeout = 30 * time.Second
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1alpha1.AddToScheme, sourcev1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -148,6 +151,24 @@ func (e *environment) pushImage(ctx context.Context) error {
 	})
 }
 
+// apiBlockImage is the image of the agent that cuts the Kubernetes API on
+// the control planes, built from test/e2e/apiblock.
+const apiBlockImage = "tmc-e2e-apiblock"
+
+// pushAPIBlockImage builds and pushes the API block agent, which only the
+// three-control-plane scenarios run.
+func (e *environment) pushAPIBlockImage(ctx context.Context) error {
+	if e.controlPlanes == 1 {
+		return nil
+	}
+	local := fmt.Sprintf("localhost:%d/%s:%s", e.registryPort, apiBlockImage, imageTag)
+	if _, err := command(ctx, nil, "docker", "build", "-t", local, filepath.Join(e.repoRoot, "test/e2e/apiblock")); err != nil {
+		return err
+	}
+	_, err := command(ctx, nil, "docker", "push", local)
+	return err
+}
+
 // adopt reads every node's configuration and recovers the secrets bundle from
 // the control plane's, which is what an operator does to bring an existing
 // cluster under the controller.
@@ -196,16 +217,24 @@ func (e *environment) adopt(ctx context.Context) error {
 // is not empty, as a new Flux artifact and points the GitRepository at it. It
 // returns the artifact revision.
 func (e *environment) publish(ctx context.Context, patch string) (string, error) {
+	return e.publishEach(ctx, func(_ node, cfg []byte) ([]byte, error) {
+		if patch == "" {
+			return cfg, nil
+		}
+		return applyPatch(cfg, patch)
+	})
+}
+
+// publishEach is publish with a change of its own for each node: edit gets
+// the node's adopted configuration and returns the one to publish.
+func (e *environment) publishEach(ctx context.Context, edit func(n node, adopted []byte) ([]byte, error)) (string, error) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for _, n := range e.nodes {
-		resolved := e.adopted[n.Name]
-		if patch != "" {
-			var err error
-			if resolved, err = applyPatch(resolved, patch); err != nil {
-				return "", fmt.Errorf("node %s: %w", n.Name, err)
-			}
+		resolved, err := edit(n, e.adopted[n.Name])
+		if err != nil {
+			return "", fmt.Errorf("node %s: %w", n.Name, err)
 		}
 		tokenized, err := machineconfig.Tokenize(resolved)
 		if err != nil {
@@ -312,7 +341,10 @@ images:
   - name: ghcr.io/containdk/talos-machineconfig-controller
     newName: %s/%s
     newTag: %s
-`, filepath.ToSlash(base), e.registryHost(), imageRepository, imageTag)
+replicas:
+  - name: talos-machineconfig-controller
+    count: %d
+`, filepath.ToSlash(base), e.registryHost(), imageRepository, imageTag, e.replicas())
 	if err := os.WriteFile(filepath.Join(overlay, "kustomization.yaml"), []byte(kustomization), 0o600); err != nil {
 		return err
 	}
@@ -398,6 +430,16 @@ images:
 	return err
 }
 
+// replicas is how many controller replicas run. With one control plane
+// there is one, since it stays off the workers the tests reboot; with three,
+// two as shipped, so the leader can hand over the node it runs on.
+func (e *environment) replicas() int {
+	if e.controlPlanes == 1 {
+		return 1
+	}
+	return 2
+}
+
 var errNotFound = errors.New("not found")
 
 // machineConfig reads a node's MachineConfig resource: id v1alpha1 is the
@@ -449,6 +491,7 @@ func (e *environment) dumpDiagnostics() {
 		"events.txt":          {"get", "events", "-A", "--sort-by=.lastTimestamp"},
 		"nodes.txt":           {"get", "nodes", "-o", "wide", "--show-labels"},
 		"controller-pods.txt": {"-n", controllerNamespace, "get", "pods", "-o", "wide"},
+		"apiblock.log":        {"-n", apiBlockNamespace, "logs", "-l", "app=e2e-apiblock", "--prefix", "--tail=-1"},
 	}
 	for file, args := range dumps {
 		out, err := e.kubectl(ctx, args...)
