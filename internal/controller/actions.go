@@ -31,6 +31,11 @@ type actionRun struct {
 }
 
 func (a *actionRun) execute(ctx context.Context, act rollout.Action) error {
+	if act.Node != "" && a.needsApprovalRecord(act.Type) {
+		if err := a.ensureApprovalRecord(ctx, act.Node); err != nil {
+			return err
+		}
+	}
 	switch act.Type {
 	case rollout.ActionPin:
 		return a.pin(ctx)

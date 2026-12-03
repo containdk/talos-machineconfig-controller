@@ -83,6 +83,10 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 		previous[n.Name] = n
 	}
 	r.pruneDrains(setKey, set.Status.Nodes)
+	// The approval records matter only while an approval names the digest
+	// the nodes are compared with; reading them costs a call per node.
+	approved, _ := approval(set, ds.Desired.Digest)
+	readRecords := set.Spec.Mode == v1alpha1.ModeReconcile && approved.Digest == ds.Desired.Digest
 
 	for _, n := range ds.Nodes {
 		o, addr, note, target, ok := r.observeNode(ctx, tcl, kc, n.Node, previous[n.Node.Name].Address, ds.Resolved[n.Node.Name], comps)
@@ -97,6 +101,11 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 		}
 		if !ok {
 			continue
+		}
+		if readRecords && o.TalosReachable {
+			if note := readApprovals(ctx, tcl, addr, &o); note != "" {
+				obs.Notes[n.Node.Name] = strings.TrimPrefix(obs.Notes[n.Node.Name]+"; "+note, "; ")
+			}
 		}
 		r.mu.Lock()
 		if d, found := r.drains[nodeKey{setKey, n.Node.Name}]; found {

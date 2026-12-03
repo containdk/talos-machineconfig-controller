@@ -120,7 +120,10 @@ The dry run has already accepted the configuration on that node by then.
         rebootPolicy: Manual
         approvedReboot:
           digest: sha256:<digest from step 1>
+          id: <a name for this approval, such as the change number>
     ```
+
+    The `id` is optional the first time a digest is approved.
 
 1. Open a pull request, have it reviewed, and merge it.
    Flux applies the manifest and the rollout continues: drain, staged apply, and a reboot only once the node's persisted configuration is read back as the desired one.
@@ -130,15 +133,42 @@ It names one digest.
 A new revision changes the digest, and the old approval no longer applies.
 Remove `approvedReboot` in a later change once the rollout has completed.
 
+An approval applies to one run of the rollout.
+Before the first drain, Talos upgrade or Kubernetes step under the approval, the controller records the run in `status.rollout.approval` and on every node, in the node's META partition under key `0x0e`.
+A resume continues the same run.
+When the same digest is due again later, as after drift, the rollout stops at `AwaitingApproval` and `ApprovalRequired` has the reason `ApprovalUsed`, naming the earlier run and a node that records it.
+Approve the new run with a new `id`, reviewed like any approval:
+
+```yaml
+spec:
+  rollout:
+    approvedReboot:
+      digest: sha256:<the same digest>
+      id: <a new value>
+```
+
+The record on the nodes is what keeps a restored management cluster from reusing an approval.
+After an etcd restore of the cluster the controller runs in, an approval the nodes record as used asks for a new `id` again, even though the restored status does not know of the use.
+To read the records on a node:
+
+```shell
+talosctl -n <address> get metakeys 0x0e -o yaml
+```
+
+The key belongs to the controller.
+A node whose key holds a value the controller did not write pauses with `ApprovalRecordUnavailable`; the controller never overwrites it.
+Free the key, or remove that value with `talosctl -n <address> meta delete 0x0e` if it is stale, and resume as in section 6.
+After a cluster is rebuilt from scratch, its nodes keep no record, so remove every approval from Git before the controller reconciles it.
+
 With `rebootPolicy: Never`, a change that needs a reboot pauses the rollout and no approval is accepted.
 
 ## 5. Approve with the break-glass annotation
 
-When a reboot cannot wait for a merge, annotate the live object with the digest:
+When a reboot cannot wait for a merge, annotate the live object with the digest, and for a run whose approval was used, a new ID after a slash:
 
 ```shell
 kubectl -n talos-system annotate mcs workload \
-  talos.netic.dk/approve-reboot=sha256:<digest>
+  talos.netic.dk/approve-reboot=sha256:<digest>/<id>
 ```
 
 The controller accepts it and reports that the break-glass path was used.

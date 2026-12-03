@@ -315,7 +315,8 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Policy:          set.Spec.Rollout,
 		Budget:          budget,
 		Mode:            set.Spec.Mode,
-		ApprovedDigest:  approved,
+		ApprovedDigest:  approved.Digest,
+		ApprovalID:      approved.ID,
 		ResumeRequested: resume != "" && resume != set.Status.LastHandledResume,
 		Held:            heldNodes(set),
 		Status:          withoutOwnConditions(set.Status),
@@ -356,7 +357,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	}
 
 	if breakGlass {
-		r.event(set, true, reasonBreakGlassApproval, "break-glass approval used for digest "+approved)
+		r.event(set, true, reasonBreakGlassApproval, "break-glass approval used for digest "+approved.Digest+approvalIDText(approved.ID))
 	}
 	for _, e := range decision.Events {
 		r.event(set, e.Warning, e.Reason, e.Message)
@@ -557,17 +558,21 @@ func (r *MachineConfigSetReconciler) sourceRevision(ctx context.Context, set *v1
 	return ""
 }
 
-// approval returns the approval in effect and whether it came from the break-glass annotation.
-func approval(set *v1alpha1.MachineConfigSet, current string) (string, bool) {
-	approved := ""
+// approval returns the approval in effect and whether it came from the
+// break-glass annotation. The annotation wins only when it names the current
+// digest and differs from the spec, so it can give a run a new ID without
+// waiting for a merge.
+func approval(set *v1alpha1.MachineConfigSet, current string) (v1alpha1.RebootApproval, bool) {
+	var spec v1alpha1.RebootApproval
 	if a := set.Spec.Rollout.ApprovedReboot; a != nil {
-		approved = a.Digest
+		spec = *a
 	}
-	ann := set.Annotations[v1alpha1.AnnotationApproveReboot]
-	if ann == "" || approved == current || ann == approved {
-		return approved, false
+	digest, id, _ := strings.Cut(set.Annotations[v1alpha1.AnnotationApproveReboot], "/")
+	ann := v1alpha1.RebootApproval{Digest: strings.TrimSpace(digest), ID: strings.TrimSpace(id)}
+	if ann.Digest != current || ann == spec || (ann.ID != "" && !idPattern.MatchString(ann.ID)) {
+		return spec, false
 	}
-	return ann, ann == current
+	return ann, true
 }
 
 // heldNodes maps each node held out of rollouts to where the hold was set.

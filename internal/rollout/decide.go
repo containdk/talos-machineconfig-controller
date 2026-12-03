@@ -54,7 +54,10 @@ const (
 	ReasonNodeUpgraded     = "NodeUpgraded"
 	ReasonRebootReissued   = "RebootReissued"
 	ReasonApprovalRequired = "ApprovalRequired"
-	ReasonDiffOnly         = "DiffOnly"
+	// ReasonApprovalUsed marks a run using an approval, and an approval
+	// that an earlier run used.
+	ReasonApprovalUsed = "ApprovalUsed"
+	ReasonDiffOnly     = "DiffOnly"
 	// ReasonKubernetesStep marks a rollout moving to the next step of a
 	// Kubernetes upgrade.
 	ReasonKubernetesStep = "KubernetesUpgradeStep"
@@ -97,6 +100,9 @@ const (
 	// ReasonIntermediateConfig means the intermediate configuration of a
 	// Kubernetes upgrade step could not be built, or is not a live change.
 	ReasonIntermediateConfig = "IntermediateConfigFailed"
+	// ReasonApprovalRecord means the META key the controller records
+	// approval uses in holds a value it did not write.
+	ReasonApprovalRecord = "ApprovalRecordUnavailable"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the

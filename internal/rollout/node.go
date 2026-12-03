@@ -840,15 +840,6 @@ func (d *decider) awaitApproval(n *v1alpha1.NodeStatus) bool {
 	// to Preflight and raising this event anew.
 	last := n.LastAction
 	kube := d.kubeStep() != ""
-	if d.setPhase(n, v1alpha1.NodeAwaitingApproval) {
-		to := "reboot node " + n.Name
-		if kube {
-			to = "upgrade Kubernetes, starting with " + d.stepTarget(n) + " on node " + n.Name
-		}
-		d.event(false, ReasonApprovalRequired, fmt.Sprintf(
-			"approve rollout digest %s in spec.rollout.approvedReboot.digest to %s", digest, to))
-	}
-	n.LastAction = last
 	what := "the change needs a reboot"
 	switch u := n.Upgrade; {
 	case kube:
@@ -856,7 +847,24 @@ func (d *decider) awaitApproval(n *v1alpha1.NodeStatus) bool {
 	case u != nil && !u.Done:
 		what = fmt.Sprintf("the Talos upgrade from %s to %s needs a reboot", u.From, u.To)
 	}
-	d.setMessage(n, what+"; approve rollout digest "+digest)
+	msg := truncate(what + "; approve rollout digest " + digest)
+	used := d.usedMessage()
+	if used != "" {
+		msg = truncate(used)
+	}
+	if d.setPhase(n, v1alpha1.NodeAwaitingApproval) || (used != "" && n.Message != msg) {
+		to := "reboot node " + n.Name
+		if kube {
+			to = "upgrade Kubernetes, starting with " + d.stepTarget(n) + " on node " + n.Name
+		}
+		ev := fmt.Sprintf("approve rollout digest %s in spec.rollout.approvedReboot.digest to %s", digest, to)
+		if used != "" {
+			ev = used
+		}
+		d.event(false, ReasonApprovalRequired, ev)
+	}
+	n.LastAction = last
+	n.Message = msg
 	d.requeue = 0
 	return false
 }
@@ -921,7 +929,7 @@ func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 		}
 		return gate{kind: gatePause, reason: ReasonRebootDisabled, msg: msg}
 	}
-	if d.in.ApprovedDigest != d.st.Rollout.Digest {
+	if !d.approved() {
 		return gate{kind: gateApproval}
 	}
 	if d.in.Cluster.ControllerNode != "" && n.Name == d.in.Cluster.ControllerNode {
@@ -946,7 +954,7 @@ func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 	if !d.in.Cluster.HoldsLease {
 		return gate{kind: gateLease, msg: "waiting for the cluster's disruption lease"}
 	}
-	return gate{kind: gateOK}
+	return d.claimApproval(obs)
 }
 
 // commonGates are the preflight checks of every path. It returns why the node
