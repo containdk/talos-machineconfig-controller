@@ -90,6 +90,7 @@ A token left unresolved is an error.
 - A configuration that fails validation is reported by document kind and Talos's message, with quoted text removed, and only when no part of the message matches a configuration value; otherwise by document kind alone, as decision 28 in [decisions.md][decisions] records.
 - The pinned snapshot ConfigMaps hold tokenized configuration, the same content as Git, and no secret.
 - The configuration digest is computed in memory and only the digest leaves the controller.
+- Metrics carry set, cluster and node names, revisions, phases and reasons, never a digest or a value. The metrics endpoint is unauthenticated, so anyone who reaches it learns which nodes are being rebooted.
 
 [contain.md][contain] describes how the Contain deployment uses the controller.
 

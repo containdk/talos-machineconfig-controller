@@ -98,6 +98,7 @@ func (f *fixture) restart() {
 		Now:                 old.Now,
 		Clock:               old.Clock,
 		busyRetry:           old.busyRetry,
+		Metrics:             old.Metrics,
 	}
 }
 

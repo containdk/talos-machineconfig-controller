@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -120,6 +121,7 @@ func newFixture(t *testing.T) *fixture {
 		ControllerNamespace: f.ns,
 		ControllerNodeName:  "cp1",
 		Now:                 f.clock,
+		Metrics:             NewMetrics(prometheus.NewRegistry()),
 	}
 	t.Cleanup(func() {
 		if f.r.Runner != nil {
