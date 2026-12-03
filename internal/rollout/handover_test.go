@@ -211,6 +211,30 @@ func TestHandover(t *testing.T) {
 			),
 		},
 		{
+			name: "the handover waits for a Talos call in flight",
+			in: func() Input {
+				in := ownNodeInput()
+				in.InFlight = map[string][]ActionType{"w1": {ActionPullInstaller}}
+				return in
+			},
+			steps: append(startDisruptive()[:2],
+				step{
+					name: "in flight", after: 5 * time.Second,
+					want: want{rollout: progressing, nodes: map[string]v1alpha1.NodePhase{"w1": preflight}, requeue: requeueSlow},
+					check: func(t *testing.T, d Decision) {
+						assert.Contains(t, node(t, d, "w1").Message, "the Talos calls in flight for w1 return")
+						assert.Nil(t, d.Status.Rollout.Handover)
+					},
+				},
+				step{
+					name: "returned", after: time.Minute,
+					change: func(in *Input) { in.InFlight = nil },
+					want: want{nodes: map[string]v1alpha1.NodePhase{"w1": preflight},
+						actions: acts(act(ActionHandOver, "")), events: evs(ReasonHandingOver), requeue: requeueSlow},
+				},
+			),
+		},
+		{
 			name: "the single control plane of the controller's cluster is never handed over",
 			in: func() Input {
 				in := newInput([]DesiredNode{controlPlane("cp1")},

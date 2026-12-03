@@ -250,7 +250,8 @@ type Replica struct {
 	// rollout with a disruptive step in flight is then held unless the
 	// handover or the expected single control-plane reboot is verified.
 	Adopting bool
-	// Busy names other MachineConfigSets with a node in a disruptive phase.
+	// Busy names other MachineConfigSets with a node in a disruptive phase,
+	// or with a Talos call running in this process.
 	// The replica does not hand over while there is one, so its successor
 	// never takes over a disruptive step it did not see start.
 	Busy []string

@@ -905,6 +905,7 @@ Only the deadline compares two clocks, the leader's and the successor's, and its
 
 The node pauses with `ControllerNode` before the drain when no other replica runs on another node, and continues once one does.
 The leader also waits while another `MachineConfigSet` has a node in a disruptive phase, `Draining` through `Recovering`, so its successor never inherits a disruptive step it did not see start.
+It waits as well while it runs an installer pull or an install for any set, entry 35, since giving up leadership ends the process and cancels the call.
 The only control plane of the cluster the controller runs on is still never rebooted: the `SingleControlPlane` and `EtcdQuorum` pauses come before the handover.
 
 **Consequences.**

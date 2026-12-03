@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +67,11 @@ func (d *decider) handoverGate(n *v1alpha1.NodeStatus) (gate, bool) {
 	if busy := d.in.Replica.Busy; len(busy) > 0 {
 		return gate{kind: gateWait, msg: "waiting to hand over to another replica until the disruptive steps of " +
 			strings.Join(busy, ", ") + " finish"}, true
+	}
+	// Giving up leadership ends the process and cancels its Talos calls.
+	if nodes := slices.Sorted(maps.Keys(d.in.InFlight)); len(nodes) > 0 {
+		return gate{kind: gateWait, msg: "waiting to hand over to another replica until the Talos calls in flight for " +
+			strings.Join(nodes, ", ") + " return"}, true
 	}
 	return gate{kind: gateHandover}, true
 }
