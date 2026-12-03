@@ -177,6 +177,8 @@ func TestStallReasonsCoverDecidePauses(t *testing.T) {
 		rollout.ReasonInstallerNotPinned, rollout.ReasonUnsupportedVersionStep,
 		rollout.ReasonUnsupportedKubernetes, rollout.ReasonKubernetesVersionSkip,
 		rollout.ReasonKubernetesWithTalos, rollout.ReasonIntermediateConfig,
+		rollout.ReasonApprovalRecord, rollout.ReasonWindowInvalid, rollout.ReasonWindowTooShort,
+		rollout.ReasonHandoverUnverified, rollout.ReasonTakeoverUnverified, rollout.ReasonKubernetesAPIOutage,
 		ReasonConflictingSet, ReasonClusterNotFound, ReasonSourceNotAllowed,
 		ReasonInvalidConfiguration, ReasonSnapshotNotFound, reasonSecretNotFound, reasonSecretInvalid,
 	} {
