@@ -22,6 +22,9 @@ type DesiredNode struct {
 	// image, or empty when the configuration names none. A node on another
 	// version is held until an upgrade brings it to this one.
 	TalosVersion string
+	// Installer is the installer image reference the configuration names,
+	// or empty. A Talos upgrade by this controller needs it to carry a digest.
+	Installer string
 	// Kubernetes lists the Kubernetes components whose image the
 	// configuration names, with the version of each image tag. A node that
 	// runs another version is held, see kubernetesHold.

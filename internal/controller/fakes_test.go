@@ -451,6 +451,12 @@ func (c *fakeTalosClient) Upgrade(_ context.Context, addr, image string) error {
 	if !slices.Contains(n.images, image) {
 		return errors.New("installer image not pulled")
 	}
+	// A digest reference carries no version; the image content does. The
+	// fake knows the one installer the tests use.
+	if image == testInstallerPinned {
+		n.installed = "v1.14.7"
+		return nil
+	}
 	_, tag, _ := strings.Cut(image, ":")
 	n.installed = tag
 	return nil

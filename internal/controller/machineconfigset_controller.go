@@ -464,6 +464,10 @@ func (r *MachineConfigSetReconciler) resolve(ds *desiredState, secrets machineco
 		if err != nil {
 			return nil, invalidConfig(ds.Revision, n.Node.Name, err)
 		}
+		installer, err := r.InstallerImage(resolved)
+		if err != nil {
+			return nil, invalidConfig(ds.Revision, n.Node.Name, err)
+		}
 		ds.Resolved[n.Node.Name] = resolved
 		ds.Desired.Nodes = append(ds.Desired.Nodes, rollout.DesiredNode{
 			Name:         n.Node.Name,
@@ -471,6 +475,7 @@ func (r *MachineConfigSetReconciler) resolve(ds *desiredState, secrets machineco
 			Role:         string(n.Node.Role),
 			Digest:       digest,
 			TalosVersion: version,
+			Installer:    installer,
 			Kubernetes:   componentVersions(kv),
 		})
 	}
