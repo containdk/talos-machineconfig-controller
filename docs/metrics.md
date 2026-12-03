@@ -64,7 +64,8 @@ Drift in `DiffOnly` mode is `talos_machineconfig_nodes{phase="OutOfSync"}`: the 
 
 The `reason` label of `talos_machineconfig_stalled` is the reason of the `Stalled` condition, limited to this list:
 
-- A paused rollout: `NodeFailed`, `DiffOnly`, `RebootDisabled`, `ControllerNode`, `SingleControlPlane`, `EtcdQuorum`, `DigestMismatch`, `DryRunRejected`, `ConfigRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `InstallerPullFailed`, `InstallerNotPinned`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `IntermediateConfigFailed`.
+- A paused rollout: `NodeFailed`, `DiffOnly`, `RebootDisabled`, `ControllerNode`, `SingleControlPlane`, `EtcdQuorum`, `DigestMismatch`, `DryRunRejected`, `ConfigRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `InstallerPullFailed`, `InstallerNotPinned`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `IntermediateConfigFailed`, `ApprovalRecordUnavailable`, `InvalidUpgradeWindow`, `UpgradeWindowTooShort`.
+- A held rollout, which waits for a resume: `HandoverUnverified`, `TakeoverUnverified`, `KubernetesAPIOutage`.
 - A set that cannot reconcile: `ConflictingSet`, `ClusterNotFound`, `SourceNamespaceNotAllowed`, `InvalidConfiguration`, `SnapshotNotFound`, `SecretNotFound`, `SecretInvalid`.
 
 Any other reason is reported as `Other`, so a reason added to the code later cannot create series no alert knows about.
