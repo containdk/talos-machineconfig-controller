@@ -42,6 +42,7 @@ Flux source-controller fetches the files through the controller's own `GitReposi
 | Comparison | `internal/diff` | Compares the desired and active configuration after normalisation, and classifies each changed path as live, ignored or needing a reboot. See [reboot-classification.md][reboot-classification]. |
 | Talos client | `internal/talos` | Reads the active and the persisted configuration, runs dry runs, applies in `try`, `no-reboot` or `staged` mode, reboots, reads boot ID, service health, etcd members and member health. Connects with the cluster's `talosconfig`. After a failed read it asks the node, without credentials, whether it is in maintenance mode. |
 | Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the management cluster and the `kubeconfig-<cluster>` Secret for any other cluster. |
+| Upgrade window | `internal/window` | Evaluates `spec.rollout.window` at a given time: whether it is open, when it closes, and when an operation of a given length next fits. The reconciler loads the time zone; the evaluation reads no clock. |
 | Rollout state machine | `internal/rollout` | `Decide`: from persisted status and fresh observations, returns the next status and the actions to run. |
 | Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. |
 | Operation runner | `internal/runner` | Runs installer pulls and installs outside the reconcile, one per set, node and action, renews the disruption lease while each runs, and queues a reconcile when one returns. It runs on the leader only. |
@@ -119,12 +120,12 @@ The phases of a node in a rollout:
 | Phase | What happens | Leaves when |
 | :--- | :--- | :--- |
 | `Pending` | Waits for its turn and for the cooldown after the previous node. | It is the next node in order. |
-| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule, which hands the controller's own node over to the other replica, section 8.1. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. Under `kubernetesUpgrade: Controller`, a revision that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade`, and a Kubernetes version more than one minor release ahead with `KubernetesVersionSkip`. An unsupported Kubernetes version pauses with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
+| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the upgrade window, the lease and the controller-node rule, which hands the controller's own node over to the other replica, section 8.1. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. Under `kubernetesUpgrade: Controller`, a revision that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade`, and a Kubernetes version more than one minor release ahead with `KubernetesVersionSkip`. An unsupported Kubernetes version pauses with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
 | `AwaitingApproval` | The change needs a reboot, or moves a Kubernetes component to another version, and the rollout digest is not approved, or its approval was used by another run. | `spec.rollout.approvedReboot` names the digest with an ID no node records as used by another run. The run then claims the approval in `status.rollout.approval`, and the controller records the claim in a node's META partition before it disrupts that node. |
 | `Applying` | The configuration is active in `try` mode, with a timeout that covers verification. | The active slot matches. |
 | `Verifying` | Talos health, node readiness, the API server on a control plane, etcd health and the CEL checks hold for the stabilisation period. | The period passed. A node that reverted its try fails here. |
 | `Committing` | The same bytes are applied in `no-reboot` mode, which persists them and cancels the try timer. | Both slots match. |
-| `Draining` | Cordon, then evict through the Eviction API, then wait for volumes to detach. | The drain is done and every reboot gate passes again. |
+| `Draining` | Cordon, then evict through the Eviction API, then wait for volumes to detach. | The drain is done and every reboot gate passes again. When the upgrade window no longer leaves time for the rest of the operation, the node is uncordoned and goes back to `Preflight` unchanged. |
 | `Staging` | The configuration is applied in `staged` mode. | The persisted slot matches. Only then is the boot ID recorded and the reboot issued. |
 | `Upgrading` | Under `talosUpgrade: Controller` only. `ImageService.Pull` and `LifecycleService.Upgrade` install the new Talos version into the inactive boot slot, by the installer's `<repository>@<digest>`, in the operation runner. | The installer exited zero and every reboot gate passes again. Then the boot ID is recorded and the reboot issued. A non-zero exit fails the node. |
 | `Rebooting` | Waits for the node to come back with a new boot ID. | The boot ID changed. |
@@ -163,6 +164,19 @@ It needs the rollout's approval all the same, and the disruption lease.
 Before a step moves a client past the API servers, every control plane has to report an API server at least as new.
 A step whose last node completes moves the rollout to the next step any node needs, and sends every node back to `Pending`.
 A node that needs an earlier step than the rollout is in, such as a control plane installed late, sends the rollout back to that step.
+
+### 6.2. The upgrade window
+
+`spec.rollout.window` limits when a disruptive node operation starts, [decisions.md][decisions] entries 40 and 41.
+The operations are a drain with its reboot or Talos upgrade, and a node's Kubernetes upgrade step.
+Live changes are not limited.
+The window is weekly recurring windows in an IANA time zone, absolute ranges, or both; `internal/window` evaluates it and `Decide` gets it compiled, with the time zone loaded, so `Decide` stays pure.
+
+In `Preflight`, after the approval and the pauses that need a person, a node starts its operation only when the window stays open for the sum of the timeouts of the phases the operation passes through.
+Otherwise it waits in `Preflight` without the disruption lease.
+In `Draining`, before the stage or the install, the same check runs for what is left after the drain; when it fails, the drain stops and the node is uncordoned and returned to service unchanged.
+A node whose stage, install or reboot has started finishes regardless of the window, and a failed node stays failed.
+`status.window` reports whether the window is open, when it closes and when it next opens.
 
 ## 7. Pinned snapshots
 
