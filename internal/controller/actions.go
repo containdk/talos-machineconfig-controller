@@ -275,13 +275,16 @@ func (a *actionRun) start(ctx context.Context, action rollout.ActionType, node s
 		return fmt.Errorf("no %s intent recorded for node %s", action, node)
 	}
 	log := ctrl.LoggerFrom(ctx).WithValues("node", node, "action", action)
-	tcl, leases := a.obs.Talos, a.r.leases
+	tcl, leases, metrics := a.obs.Talos, a.r.leases, a.r.Metrics
 	cluster, holder := a.cluster.Name, holderIdentity(a.set)
 	key := runner.Key{Set: a.setKey, Node: node, Action: string(action), Intent: intent}
 	return a.r.Runner.Run(key, runner.Op{
 		Run: func(ctx context.Context, progress func(string)) error {
 			ctx = ctrl.LoggerInto(ctx, log)
-			return call(talos.WithProgress(ctx, progress), tcl, progress)
+			began := time.Now()
+			err := call(talos.WithProgress(ctx, progress), tcl, progress)
+			metrics.action(cluster, action, time.Since(began), err)
+			return err
 		},
 		// A reconcile renews the lease too, but one that keeps failing,
 		// such as on an unreachable Kubernetes API, must not let the lease
