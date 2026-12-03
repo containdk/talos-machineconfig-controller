@@ -57,7 +57,9 @@ const (
 	// ReasonApprovalUsed marks a run using an approval, and an approval
 	// that an earlier run used.
 	ReasonApprovalUsed = "ApprovalUsed"
-	ReasonDiffOnly     = "DiffOnly"
+	// ReasonRolloutReplaced marks a paused rollout replaced by a newer revision.
+	ReasonRolloutReplaced = "RolloutReplaced"
+	ReasonDiffOnly        = "DiffOnly"
 	// ReasonKubernetesStep marks a rollout moving to the next step of a
 	// Kubernetes upgrade.
 	ReasonKubernetesStep = "KubernetesUpgradeStep"
@@ -173,6 +175,9 @@ type decider struct {
 	// replan is a Kubernetes step a node needs before the one the rollout
 	// is in. runActive moves the rollout back to it.
 	replan v1alpha1.KubernetesStep
+	// replaced says why a paused rollout was replaced by a newer revision in
+	// this decision, or is empty.
+	replaced string
 }
 
 // Decide returns the next status and actions. See the package documentation.
@@ -187,6 +192,7 @@ func Decide(in Input) Decision {
 	d.syncNodes()
 	if d.active() {
 		d.runActive()
+		d.replaceIfPaused()
 	} else {
 		d.runIdle()
 	}

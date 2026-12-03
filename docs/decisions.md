@@ -404,7 +404,9 @@ Entry 9 is unaffected: a staged apply always creates the resource, so the check 
 ## 22. Rollouts hold for nodes on another Kubernetes version
 
 **Status.**
-Applies until the controller upgrades Kubernetes itself, entry 24.
+Applies under `kubernetesUpgrade: External`, the default.
+Under `kubernetesUpgrade: Controller`, entry 31 turns it into the trigger of an upgrade.
+Entry 34 lets a newer revision replace a rollout paused with `KubernetesDowngrade`.
 
 **Context.**
 Entry 20 leaves Kubernetes upgrades with tuppr.
@@ -782,13 +784,47 @@ A reboot that failed on its last attempt fails the node as soon as the evidence 
 A reboot whose error was never recorded still waits for the reboot timeout, since nothing says it did not land.
 The latched pause of a rejected dry run keeps the reason `DryRunRejected`.
 
-A rejection stops the node at once as a pause, not as `Failed`, because nothing changed on the node and the revision is what is wrong.
+A rejection stops the node at once as a pause, not as `Failed`, because nothing changed on the node and the revision is what is wrong, so a newer revision may replace the rollout, entry 34.
 Drain steps, cordons and uncordons are Kubernetes API calls, not node verdicts; they are retried every reconcile, and the drain timeout bounds them.
 
 **Consequences.**
 A node whose reboot fails twice fails in about two minutes instead of twenty.
 The upgrade stream keeps the rules of entry 23: the installer's own failure is final, a broken stream is not.
 Nothing that changes a node is issued more often than before.
+
+## 34. A newer revision replaces a rollout paused by its own configuration
+
+**Context.**
+A rollout is pinned to its revision, and a newer revision waits until it ends, section 7 of [architecture.md][architecture].
+Entry 22 recorded that a rollout paused with `KubernetesDowngrade` after an outside Kubernetes upgrade cannot take the revision that fixes Git, and entry 25 the same for `InstallerNotPinned`.
+A rollout paused by a dry run the node rejected is in the same position: the fix is a new revision, and the new revision waits for the rollout it fixes.
+The only way out was a resume, which retries the same bytes.
+
+**Decision.**
+While a rollout is paused, the controller loads the source's newer revision, if there is one, resolves it and passes its revision and digest to `Decide`.
+A newer revision that cannot be fetched, loaded or resolved is left waiting; it never stops the paused rollout's reconcile.
+
+`Decide` replaces the paused rollout with a newer revision of another digest when both hold:
+
+- The pause is one the revision causes: `DryRunRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `InstallerNotPinned` or `IntermediateConfigFailed`.
+  Each is raised in `Preflight`, before anything but a dry run or an installer pull reaches the node.
+- No node is in the middle of a change.
+  A node is, when its phase is past `Preflight` and short of a committed state, or it has a try in flight, a boot ID or reboot count recorded, a cordon the controller set, a Talos upgrade installed, or a last action other than a dry run.
+  `Pending`, `Preflight`, `AwaitingApproval`, `Paused`, `InSync`, `Completed`, `AwaitingNode`, `Held` and `Maintenance` qualify when none of those holds.
+
+The replacement ends the rollout without completing it: `status.rollout` is cleared, the snapshot is unpinned, a lease the set holds is released, and paused nodes go back to `Pending`.
+The event and the `Ready` condition have the reason `RolloutReplaced`.
+The next reconcile starts a rollout of the newer revision from the source, like any other.
+`lastAppliedRevision` does not move.
+
+Pauses that do not qualify are those the cluster or the node causes and a person has to look at: `RebootDisabled`, `ControllerNode`, `SingleControlPlane`, `EtcdQuorum`, `InstallerPullFailed`, `ConfigRejected` from a try, commit or stage, `ApprovalRecordUnavailable`, and every `Failed` node.
+`RebootDisabled` is left out because a node can pause with it in `Draining`, after a drain the status does not otherwise show when an operator had cordoned the node first.
+
+**Consequences.**
+The fix for a configuration the controller refuses is a new revision, as for any other change.
+A rollout with a node mid-change still finishes or is resumed before a newer revision starts, and its message names the node and why.
+A paused rollout costs one fetch and one resolution of the newer revision per reconcile.
+A rollout waiting in `AwaitingApproval` is not replaced; a newer revision there still waits.
 
 [architecture]: architecture.md
 [contain]: contain.md

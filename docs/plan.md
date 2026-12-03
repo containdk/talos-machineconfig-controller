@@ -527,7 +527,7 @@ Raised by the review of tuppr and kangal-patch, decision 20, and by decision 24:
 
 Raised while building the Kubernetes version hold, decision 22:
 
-1. A rollout pinned before a `KubernetesUpgrade` that pauses with `KubernetesDowngrade` after it cannot finish, and the revision that names the new version waits for it, section 6. The same holds for a rollout paused by a rejected dry run. The controller needs a way to let a newer revision replace a paused rollout, or to pin the Kubernetes version outside the snapshot. Status: under `kubernetesUpgrade: Controller` nothing rewrites the images outside Git, so the Kubernetes case does not arise, decision 31. Under `External`, and for a rejected dry run, it is still open.
+1. A rollout pinned before a `KubernetesUpgrade` that pauses with `KubernetesDowngrade` after it cannot finish, and the revision that names the new version waits for it, section 6. The same holds for a rollout paused by a rejected dry run. The controller needs a way to let a newer revision replace a paused rollout, or to pin the Kubernetes version outside the snapshot. Status: under `kubernetesUpgrade: Controller` nothing rewrites the images outside Git, so the Kubernetes case does not arise, decision 31. Under `External`, and for a rejected dry run, decision 34 lets a newer revision replace a rollout paused for a reason its configuration causes, while no node is in the middle of a change. A rollout waiting for an approval, or paused with `RebootDisabled`, still holds a newer revision back.
 
 ## 18. Working instructions
 

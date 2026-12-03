@@ -603,7 +603,7 @@ func TestActiveRolloutUsesSnapshot(t *testing.T) {
 	name, err := f.snaps.Save(f.ctx, f.get(setName), f.desiredDigest(), source.Snapshot{Revision: "rev1", Nodes: f.nodes})
 	require.NoError(t, err)
 	f.setStatus(func(st *v1alpha1.MachineConfigSetStatus) {
-		st.Rollout = &v1alpha1.RolloutStatus{Revision: "rev1", Digest: f.desiredDigest(), SnapshotName: name, Phase: v1alpha1.RolloutPaused}
+		st.Rollout = &v1alpha1.RolloutStatus{Revision: "rev1", Digest: f.desiredDigest(), SnapshotName: name, Phase: v1alpha1.RolloutProgressing}
 	})
 	f.fetcher.set("rev2", nil)
 	createGitRepository(t, f.ns, "repo", "rev2")
@@ -613,10 +613,40 @@ func TestActiveRolloutUsesSnapshot(t *testing.T) {
 	in := f.decide.last()
 	assert.Equal(t, in.Desired.Revision, "rev1")
 	assert.Equal(t, in.Desired.Digest, f.desiredDigest())
+	assert.Empty(t, in.Newer, "only a paused rollout is offered the newer revision")
 	c := condition(f.get(setName), v1alpha1.ConditionSourceReady)
 	require.NotNil(t, c)
 	assert.Equal(t, c.Reason, reasonWaitingForRollout)
 	assert.Contains(t, c.Message, "rev2 waits")
+}
+
+func TestPausedRolloutIsOfferedTheNewerRevision(t *testing.T) {
+	f := newFixture(t)
+	name, err := f.snaps.Save(f.ctx, f.get(setName), f.desiredDigest(), source.Snapshot{Revision: "rev1", Nodes: f.nodes})
+	require.NoError(t, err)
+	f.setStatus(func(st *v1alpha1.MachineConfigSetStatus) {
+		st.Rollout = &v1alpha1.RolloutStatus{Revision: "rev1", Digest: f.desiredDigest(), SnapshotName: name, Phase: v1alpha1.RolloutPaused}
+	})
+	pinned := f.desiredDigest()
+	f.nodes = slices.Clone(f.nodes)
+	f.nodes[1].Tokenized = []byte("cfg-w1-fixed")
+	f.fetcher.set("rev2", f.nodes)
+	createGitRepository(t, f.ns, "repo", "rev2")
+
+	f.mustReconcile()
+	in := f.decide.last()
+	assert.Equal(t, "rev1", in.Desired.Revision, "the pinned rollout is still what Decide runs")
+	assert.Equal(t, pinned, in.Desired.Digest)
+	assert.Equal(t, rollout.Desired{Revision: "rev2", Digest: f.desiredDigest()}, in.Newer)
+
+	// A newer revision that cannot be loaded leaves the paused rollout alone.
+	f.fetcher.mu.Lock()
+	f.fetcher.err = errors.New("artifact gone")
+	f.fetcher.mu.Unlock()
+	f.mustReconcile()
+	in = f.decide.last()
+	assert.Equal(t, "rev1", in.Desired.Revision)
+	assert.Empty(t, in.Newer)
 }
 
 func TestMissingSnapshot(t *testing.T) {

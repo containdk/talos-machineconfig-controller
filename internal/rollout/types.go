@@ -199,6 +199,10 @@ type Input struct {
 	// Desired is the source's desired state. While a rollout is active the
 	// controller passes the pinned snapshot's desired state instead.
 	Desired Desired
+	// Newer is the revision and digest the source serves while a paused
+	// rollout is pinned to an older one, when its digest differs. Decide
+	// replaces the paused rollout with it when that is safe. Empty otherwise.
+	Newer Desired
 	// Nodes maps node name to its observation. A node missing here was not observed.
 	Nodes   map[string]Observation
 	Cluster ClusterObservation

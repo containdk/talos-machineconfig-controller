@@ -93,6 +93,7 @@ A dry run that fails for another reason, such as the Talos API not answering, is
 A try, a commit or a staged apply the node refuses pauses the node the same way, with reason `ConfigRejected`.
 The controller does not retry it: the configuration in Git is wrong for that node.
 Fix it in a new revision, or if the node's state was the problem, fix that and resume as in section 6.
+A new revision replaces a rollout paused with `DryRunRejected` on its own, section 6.1.
 
 A live change then goes through a try, a verification and a commit.
 The try activates the configuration without persisting it, with a timeout that covers the verification.
@@ -191,6 +192,17 @@ kubectl -n talos-system annotate --overwrite mcs workload \
 
 The controller acts on a value once, and records it in `status.lastHandledResume`.
 Any new value works.
+
+### 6.1. A newer revision replaces a paused rollout
+
+A rollout that pauses for a reason its own configuration causes is replaced by a newer revision once one is in the source, without a resume.
+The reasons are `DryRunRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `InstallerNotPinned` and `IntermediateConfigFailed`.
+Commit the fix; the controller ends the paused rollout with the event `RolloutReplaced`, and the next reconcile starts the rollout of the new revision.
+
+A rollout with a node in the middle of a change is never replaced: a node tried, staged, drained, upgraded or rebooted, or cordoned by the controller, that is not back to a committed state.
+Its message says which node holds the newer revision back.
+Finish it with a resume, or wait for it to fail, then the newer revision follows.
+Other pauses, such as `RebootDisabled` or `EtcdQuorum`, need a person and a resume as above, and a rollout waiting for an approval is not replaced either; [decisions.md][decisions] entry 34 lists them.
 
 ## 7. Suspend and unsuspend
 
@@ -392,4 +404,5 @@ A node whose intermediate configuration cannot be built pauses with reason `Inte
 Apply that document without the version change first.
 An older version in Git still pauses with `KubernetesDowngrade`.
 
+[decisions]: decisions.md
 [samples]: ../config/samples/
