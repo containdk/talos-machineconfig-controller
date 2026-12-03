@@ -1,3 +1,8 @@
 bin/
 cover.out
 *.test
+
+# Written by talosctl cluster create; they hold the test cluster's secrets.
+/test/e2e/controlplane.yaml
+/test/e2e/worker.yaml
+/test/e2e/talosconfig

@@ -104,7 +104,7 @@ func Compare(desired, actual []byte) (Result, error) {
 			// may mix live and reboot fields.
 			class := classify(k.kind, "")
 			for _, p := range paths {
-				class = worst(class, classify(k.kind, p))
+				class = worst(class, classifyValue(k.kind, p, w, h))
 			}
 
 			changes = append(changes, Change{Path: k.String(), Class: class})
@@ -113,7 +113,7 @@ func Compare(desired, actual []byte) (Result, error) {
 		}
 
 		for _, p := range paths {
-			changes = append(changes, Change{Path: displayPath(k, p), Class: classify(k.kind, p)})
+			changes = append(changes, Change{Path: displayPath(k, p), Class: classifyValue(k.kind, p, w, h)})
 		}
 	}
 

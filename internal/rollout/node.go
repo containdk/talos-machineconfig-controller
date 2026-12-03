@@ -64,6 +64,8 @@ func (d *decider) step(n *v1alpha1.NodeStatus) bool {
 		return d.draining(n)
 	case v1alpha1.NodeStaging:
 		return d.staging(n)
+	case v1alpha1.NodeUpgrading:
+		return d.upgrading(n)
 	case v1alpha1.NodeRebooting:
 		return d.rebooting(n)
 	case v1alpha1.NodeRecovering:
@@ -112,13 +114,25 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	if msg := d.held(); msg != "" {
 		return d.waitPreflight(n, msg)
 	}
-	if msg := d.versionHold(n, obs); msg != "" {
+	plan, msg := d.versionPlan(n, obs)
+	switch plan {
+	case versionWait:
 		return d.waitPreflight(n, msg)
+	case versionDowngrade:
+		return d.pause(n, ReasonTalosDowngrade, msg)
 	}
-	if msg, downgrade := d.kubernetesHold(n, obs); downgrade {
-		return d.pause(n, ReasonKubernetesDowngrade, msg)
-	} else if msg != "" {
-		return d.waitPreflight(n, msg)
+	k8sMsg, downgrade := d.kubernetesHold(n, obs)
+	if downgrade {
+		return d.pause(n, ReasonKubernetesDowngrade, k8sMsg)
+	}
+	if plan == versionUpgrade {
+		// A Kubernetes version that waits for its own upgrade does not stop
+		// the Talos upgrade; it is checked again before the configuration
+		// is applied.
+		return d.upgradePreflight(n, obs)
+	}
+	if k8sMsg != "" {
+		return d.waitPreflight(n, k8sMsg)
 	}
 	if done := d.dryRun(n); !done {
 		return false
@@ -242,14 +256,40 @@ func (d *decider) held() string {
 	return "held: " + strings.Join(d.in.Cluster.Holds, "; ")
 }
 
-// versionHold returns why the node must wait for an upgrade before its
-// configuration applies, or "".
-func (d *decider) versionHold(n *v1alpha1.NodeStatus, obs Observation) string {
+type versionPlanKind int
+
+const (
+	versionSame versionPlanKind = iota
+	versionWait
+	versionUpgrade
+	versionDowngrade
+)
+
+// versionPlan says what a node whose Talos version differs from the one its
+// configuration was composed for does before the configuration applies. An
+// unknown version on either side plans nothing, as before.
+//
+// With talosUpgrade External the node waits for another tool to upgrade it,
+// in either direction. With Controller this controller upgrades it to a
+// newer version, and refuses an older one or one it cannot order: a
+// downgrade is a separate decision Git should not make by accident.
+func (d *decider) versionPlan(n *v1alpha1.NodeStatus, obs Observation) (versionPlanKind, string) {
 	want := d.desiredNode(n.Name).TalosVersion
-	if want == "" || obs.TalosVersion == "" || want == obs.TalosVersion {
-		return ""
+	have := obs.TalosVersion
+	if want == "" || have == "" || want == have {
+		return versionSame, ""
 	}
-	return fmt.Sprintf("node runs Talos %s and the configuration was composed for %s; waiting for the upgrade", obs.TalosVersion, want)
+	if d.in.Policy.TalosUpgrade != v1alpha1.TalosUpgradeController {
+		return versionWait, fmt.Sprintf("node runs Talos %s and the configuration was composed for %s; waiting for the upgrade", have, want)
+	}
+	cmp, ok := compareVersions(want, have)
+	switch {
+	case !ok:
+		return versionDowngrade, fmt.Sprintf("node runs Talos %s and the configuration was composed for %s, which cannot be ordered; the controller only upgrades", have, want)
+	case cmp < 0:
+		return versionDowngrade, fmt.Sprintf("node runs Talos %s and the configuration was composed for the older %s; the controller does not downgrade Talos", have, want)
+	}
+	return versionUpgrade, fmt.Sprintf("upgrade Talos from %s to %s", have, want)
 }
 
 // kubernetesHold returns why the node must not take its configuration while
@@ -522,6 +562,10 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 		d.requeue = requeueFast
 		return false
 	}
+	if u := n.Upgrade; u != nil && !u.Done {
+		d.setPhase(n, v1alpha1.NodeUpgrading)
+		return d.upgrading(n)
+	}
 	d.setPhase(n, v1alpha1.NodeStaging)
 	d.setMessage(n, "staging the configuration for the next boot")
 	d.issue(n, ActionApplyStaged)
@@ -546,6 +590,12 @@ func (d *decider) staging(n *v1alpha1.NodeStatus) bool {
 	default:
 		return d.retry(n, ActionApplyStaged, "stage")
 	}
+	return d.rebootStaged(n, obs, "staged", "the staged configuration")
+}
+
+// rebootStaged reboots a node whose next boot is ready, once the gates pass
+// again. what names that state in messages, into what the node boots.
+func (d *decider) rebootStaged(n *v1alpha1.NodeStatus, obs Observation, what, into string) bool {
 	// The gates come before the cordon check: draining again evicts pods.
 	g := d.rebootGates(n, obs)
 	switch g.kind {
@@ -555,29 +605,29 @@ func (d *decider) staging(n *v1alpha1.NodeStatus) bool {
 		return d.pause(n, g.reason, g.msg)
 	case gateLease:
 		d.action(ActionAcquireLease, "")
-		d.setMessage(n, "staged; "+g.msg)
+		d.setMessage(n, what+"; "+g.msg)
 		d.requeue = requeueSlow
 		return false
 	case gateWait:
-		d.setMessage(n, "staged; "+g.msg)
+		d.setMessage(n, what+"; "+g.msg)
 		d.requeue = requeueSlow
 		return false
 	}
 	if !obs.Unschedulable {
 		// Uncordoned meanwhile: pods may have landed on it again.
-		d.event(true, ReasonNodeDraining, fmt.Sprintf("node %s was uncordoned while staged; draining it again", n.Name))
+		d.event(true, ReasonNodeDraining, fmt.Sprintf("node %s was uncordoned while %s; draining it again", n.Name, what))
 		return d.toDraining(n, obs)
 	}
 	if obs.BootID == "" {
 		// Without the boot ID the controller cannot tell that the node rebooted.
-		d.setMessage(n, "staged; waiting for the node's boot ID before rebooting")
+		d.setMessage(n, what+"; waiting for the node's boot ID before rebooting")
 		d.requeue = requeueSlow
 		return false
 	}
 	n.BootID = obs.BootID
 	d.setPhase(n, v1alpha1.NodeRebooting)
 	d.issue(n, ActionReboot)
-	d.event(false, ReasonNodeRebooting, fmt.Sprintf("rebooting node %s into the staged configuration", n.Name))
+	d.event(false, ReasonNodeRebooting, fmt.Sprintf("rebooting node %s into %s", n.Name, into))
 	d.setMessage(n, "rebooting")
 	d.requeue = requeueFast
 	return false
@@ -650,6 +700,9 @@ func (d *decider) mayReissueReboot(n *v1alpha1.NodeStatus, obs Observation, reac
 
 // recovering waits for the rebooted node to run the staged configuration.
 func (d *decider) recovering(n *v1alpha1.NodeStatus) bool {
+	if u := n.Upgrade; u != nil && u.Installed && !u.Done {
+		return d.recoverUpgrade(n)
+	}
 	obs, ok := d.reachable(n)
 	if ok && obs.InSync && obs.TalosHealthy && obs.KubeReady {
 		d.toVerifying(n)
@@ -759,6 +812,7 @@ func (d *decider) complete(n *v1alpha1.NodeStatus) bool {
 	n.BootID = ""
 	n.RebootCount = 0
 	n.Try = nil
+	n.Upgrade = nil
 	n.Message = ""
 	d.event(false, ReasonNodeCompleted, fmt.Sprintf("node %s runs the configuration of revision %s", n.Name, d.st.Rollout.Revision))
 	if n.CordonedByController {
@@ -798,7 +852,11 @@ func (d *decider) awaitApproval(n *v1alpha1.NodeStatus) bool {
 			"approve rollout digest %s in spec.rollout.approvedReboot.digest to reboot node %s", digest, n.Name))
 	}
 	n.LastAction = last
-	d.setMessage(n, "the change needs a reboot; approve rollout digest "+digest)
+	what := "the change needs a reboot"
+	if u := n.Upgrade; u != nil && !u.Done {
+		what = fmt.Sprintf("the Talos upgrade from %s to %s needs a reboot", u.From, u.To)
+	}
+	d.setMessage(n, what+"; approve rollout digest "+digest)
 	d.requeue = 0
 	return false
 }
@@ -855,6 +913,9 @@ type gate struct {
 func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 	if d.in.Policy.RebootPolicy == v1alpha1.RebootPolicyNever {
 		msg := "the change needs a reboot and reboots are disabled (rebootPolicy Never)"
+		if u := n.Upgrade; u != nil && !u.Done {
+			msg = fmt.Sprintf("the Talos upgrade to %s needs a reboot and reboots are disabled (rebootPolicy Never)", u.To)
+		}
 		if len(n.RebootPaths) > 0 {
 			msg += "; paths: " + strings.Join(n.RebootPaths, ", ")
 		}

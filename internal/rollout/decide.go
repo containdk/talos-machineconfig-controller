@@ -50,6 +50,8 @@ const (
 	ReasonNodeRemoved      = "NodeRemoved"
 	ReasonNodeDraining     = "NodeDraining"
 	ReasonNodeRebooting    = "NodeRebooting"
+	ReasonNodeUpgrading    = "NodeUpgrading"
+	ReasonNodeUpgraded     = "NodeUpgraded"
 	ReasonRebootReissued   = "RebootReissued"
 	ReasonApprovalRequired = "ApprovalRequired"
 	ReasonDiffOnly         = "DiffOnly"
@@ -67,6 +69,12 @@ const (
 	// ReasonKubernetesDowngrade means the configuration names an older
 	// Kubernetes version than the node runs.
 	ReasonKubernetesDowngrade = "KubernetesDowngrade"
+	// ReasonTalosDowngrade means the configuration names an older Talos
+	// version than the node runs, under talosUpgrade Controller.
+	ReasonTalosDowngrade = "TalosDowngrade"
+	// ReasonInstallerPull means a node could not pull the installer of a
+	// Talos upgrade, so no node of the rollout is upgraded.
+	ReasonInstallerPull = "InstallerPullFailed"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the
@@ -487,6 +495,10 @@ func (d *decider) resume() {
 	var resumed []string
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
+		if u := n.Upgrade; u != nil {
+			// A pull that failed on another node paused this one.
+			u.PullAttempts, u.PullError = 0, ""
+		}
 		if n.Phase != v1alpha1.NodeFailed && n.Phase != v1alpha1.NodePaused {
 			continue
 		}
@@ -495,6 +507,9 @@ func (d *decider) resume() {
 		n.BootID = ""
 		n.RebootCount = 0
 		n.Try = nil
+		if n.Upgrade != nil {
+			n.Upgrade.Installed = false
+		}
 		resumed = append(resumed, n.Name)
 	}
 	if len(resumed) == 0 && r.Phase != v1alpha1.RolloutPaused {
@@ -613,6 +628,7 @@ func (d *decider) markInSync(n *v1alpha1.NodeStatus) {
 	n.BootID = ""
 	n.RebootCount = 0
 	n.Try = nil
+	n.Upgrade = nil
 	n.HealthySince = nil
 	n.Message = ""
 }
@@ -630,7 +646,19 @@ func (d *decider) updateDiff(n *v1alpha1.NodeStatus, obs Observation) {
 	}
 	n.ChangeCount = clampInt32(max(obs.ChangeCount, len(obs.Changes)))
 	n.PersistedInSync = obs.PersistedInSync
+	if plan, _ := d.versionPlan(n, obs); plan == versionUpgrade {
+		// The upgrade reboots the node, so it needs the same approval.
+		n.RebootRequired = true
+		for _, c := range obs.Changes {
+			if c.Class == classUpgrade && len(n.RebootPaths) < maxRebootPaths && !slices.Contains(n.RebootPaths, c.Path) {
+				n.RebootPaths = append(n.RebootPaths, c.Path)
+			}
+		}
+	}
 }
+
+// classUpgrade is diff.Upgrade; this package does not import diff.
+const classUpgrade = "Upgrade"
 
 func clampInt32(v int) int32 {
 	if v > math.MaxInt32 {

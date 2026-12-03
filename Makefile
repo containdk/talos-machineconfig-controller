@@ -56,7 +56,8 @@ E2E_PROVISIONER ?= docker
 # Some sudo implementations ignore -E, so the settings are passed by name.
 E2E_SUDO := $(if $(filter qemu,$(E2E_PROVISIONER)),sudo,)
 E2E_ENV = PATH="$$PATH" E2E_PROVISIONER=$(E2E_PROVISIONER) E2E_WORKDIR=$(E2E_WORKDIR) \
-	E2E_KEEP=$(E2E_KEEP) E2E_CLUSTER_NAME=$(E2E_CLUSTER_NAME) E2E_SUBNET=$(E2E_SUBNET)
+	E2E_KEEP=$(E2E_KEEP) E2E_CLUSTER_NAME=$(E2E_CLUSTER_NAME) E2E_SUBNET=$(E2E_SUBNET) \
+	E2E_NAMESERVERS=$(E2E_NAMESERVERS) E2E_UPGRADE_TO=$(E2E_UPGRADE_TO)
 
 .PHONY: test-e2e
 test-e2e: ## Run the end-to-end tests against a disposable Talos cluster.

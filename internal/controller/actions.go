@@ -47,6 +47,10 @@ func (a *actionRun) execute(ctx context.Context, act rollout.Action) error {
 		return a.commit(ctx, act)
 	case rollout.ActionApplyStaged:
 		return a.apply(ctx, act.Node, talos.ApplyStaged, false)
+	case rollout.ActionPullInstaller:
+		return a.pullInstaller(ctx, act.Node)
+	case rollout.ActionUpgrade:
+		return a.upgrade(ctx, act.Node)
 	case rollout.ActionReboot:
 		addr, err := a.address(act.Node)
 		if err != nil {
@@ -130,6 +134,70 @@ func (a *actionRun) apply(ctx context.Context, node string, mode talos.ApplyMode
 		return nil
 	}
 	log.Info("applied machine configuration")
+	return nil
+}
+
+// Talos pulls and installs within the call, so these run far longer than
+// DefaultCallTimeout. The installer image is a few hundred megabytes.
+const (
+	pullTimeout    = 10 * time.Minute
+	upgradeTimeout = 15 * time.Minute
+)
+
+// installer returns the node's installer image from its desired configuration,
+// and the address to reach the node at.
+func (a *actionRun) installer(node string) (string, string, error) {
+	cfg, addr, err := a.target(node)
+	if err != nil {
+		return "", "", err
+	}
+	image, err := a.r.InstallerImage(cfg)
+	if err != nil {
+		return "", "", err
+	}
+	if image == "" {
+		return "", "", fmt.Errorf("the configuration of node %s names no versioned installer image", node)
+	}
+	return image, addr, nil
+}
+
+// pullInstaller pulls the node's installer ahead of the rollout's first
+// drain. The outcome goes to the node's upgrade status, not LastAction, since
+// it runs for nodes other than the one in progress.
+func (a *actionRun) pullInstaller(ctx context.Context, node string) error {
+	image, addr, err := a.installer(node)
+	if err == nil {
+		pctx, cancel := context.WithTimeout(ctx, pullTimeout)
+		err = a.obs.Talos.PullImage(pctx, addr, image)
+		cancel()
+	}
+	a.r.recordPull(ctx, a.set, node, err)
+	if err == nil {
+		ctrl.LoggerFrom(ctx).Info("pulled the Talos installer", "node", node)
+	}
+	return err
+}
+
+// upgrade installs the new Talos version into the inactive boot slot. It
+// pulls first: LifecycleService.Upgrade does not pull, and the image pulled
+// before the drain may have been garbage-collected since.
+func (a *actionRun) upgrade(ctx context.Context, node string) error {
+	image, addr, err := a.installer(node)
+	if err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(ctx, pullTimeout)
+	err = a.obs.Talos.PullImage(pctx, addr, image)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("pulling the installer: %w", err)
+	}
+	uctx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+	defer cancel()
+	if err := a.obs.Talos.Upgrade(uctx, addr, image); err != nil {
+		return err
+	}
+	ctrl.LoggerFrom(ctx).Info("installed the Talos upgrade into the inactive boot slot", "node", node)
 	return nil
 }
 

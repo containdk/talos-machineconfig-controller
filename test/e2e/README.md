@@ -34,6 +34,7 @@ make test-e2e E2E_PROVISIONER=qemu     # QEMU, adds the reboot scenarios, asks f
 | A change to `machine.env`, which needs a reboot, stops at `AwaitingApproval` with the digest in the `ApprovalRequired` condition. Nothing is written, cordoned or rebooted. | Yes | Yes |
 | An approval for another digest is ignored: the rollout stays `AwaitingApproval`, and nothing is written, cordoned or rebooted. | Yes | Yes |
 | Once approved, each worker is drained, staged and rebooted in turn. The first worker was cordoned by hand and runs a pod whose PodDisruptionBudget refuses eviction: the drain waits and names that pod, goes on once the budget is removed, and leaves the node cordoned. Because a cordoned node counts against the cluster disruption budget of one, the second worker waits until the first is uncordoned, then reboots and is uncordoned. The control plane pauses, because the controller runs there. | Skipped | Yes |
+| With `talosUpgrade: Controller`, the set is replaced and the installer tag in Git moves to `E2E_UPGRADE_TO`, v1.14.7 by default, keeping the cluster's repository and schematic. Every node pulls the installer before the approval is asked for, nothing is cordoned or rebooted before it, and once approved each worker is drained, upgraded, rebooted into the new version and given its configuration. The control plane pauses, because the controller runs there. | Skipped | Yes |
 
 Talos in a container refuses a reboot and has no boot ID.
 The controller checks the boot ID before it commits a try, so on Docker it never commits.
@@ -56,6 +57,8 @@ That is why the Docker run stops short of the live and reboot paths.
 | `E2E_SUBNET` | `10.66.0.0/24` | Cluster network. Its first address is the gateway the nodes use to reach the helpers. |
 | `E2E_WORKDIR` | a new temporary directory | Where the talosconfig, kubeconfig, artifacts and diagnostics go. A temporary directory is removed after a passing run. |
 | `E2E_KEEP` | unset | Leave the cluster and helpers running; the log prints how to remove them. |
+| `E2E_NAMESERVERS` | unset | Comma-separated DNS servers for the nodes, such as `1.1.1.1,8.8.8.8`. Set it when the nodes cannot pull their installer because talosctl's DNS forwarder on the gateway does not answer, as on macOS behind a local DNS proxy. |
+| `E2E_UPGRADE_TO` | `v1.14.7` | The Talos release the upgrade step moves the workers to. |
 
 The run never touches `~/.kube/config` or `~/.talos/config`.
 

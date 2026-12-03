@@ -203,6 +203,15 @@ const (
 	// without activating it. Decide verifies it through PersistedInSync before
 	// it emits ActionReboot.
 	ActionApplyStaged ActionType = "ApplyStaged"
+	// ActionPullInstaller pulls the installer image of a Talos upgrade on the
+	// node. Nothing on the node changes but its image store. The controller
+	// records the outcome in NodeStatus.Upgrade and runs the next action even
+	// when it fails, so one node's failure does not hide another's.
+	ActionPullInstaller ActionType = "PullInstaller"
+	// ActionUpgrade installs the Talos version of the installer into the
+	// node's inactive boot slot, without a reboot. ActionReboot follows in
+	// a later decision. Repeating it before the reboot installs again.
+	ActionUpgrade ActionType = "Upgrade"
 	// ActionReboot reboots the node. Decide records the BootID before emitting it.
 	ActionReboot ActionType = "Reboot"
 	// ActionUncordon uncordons the node.

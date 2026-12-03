@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ const (
 	MethodApply           Method = "Apply"
 	MethodApplyTry        Method = "ApplyTry"
 	MethodReboot          Method = "Reboot"
+	MethodPullImage       Method = "PullImage"
+	MethodUpgrade         Method = "Upgrade"
 	MethodBootID          Method = "BootID"
 	MethodHealth          Method = "Health"
 	MethodEtcdMembers     Method = "EtcdMembers"
@@ -74,6 +77,19 @@ type Node struct {
 
 	// DryRunResult is returned by a dry-run Apply.
 	DryRunResult talos.ApplyResult
+
+	// Images are the images pulled on the node. Upgrade needs its installer here.
+	Images []string
+	// UpgradeExitCode is what the installer of the next Upgrade exits with.
+	// Non-zero fails the upgrade with talos.ErrUpgradeFailed.
+	UpgradeExitCode int32
+	// InstalledVersion is the version an Upgrade wrote to the inactive slot,
+	// taken from the installer tag. The next reboot boots it, unless
+	// FallBack is set.
+	InstalledVersion string
+	// FallBack makes the next reboot after an upgrade boot the old version
+	// again, as Talos does when the new slot fails to boot.
+	FallBack bool
 }
 
 // HealthyNode returns a reachable, running, ready node with cfg active and persisted.
@@ -92,6 +108,7 @@ type Op struct {
 	Node   string
 	Mode   talos.ApplyMode
 	DryRun bool
+	// Config is the applied configuration, or the image of a PullImage or Upgrade.
 	Config []byte
 	// Timeout is the try timeout of an ApplyTry.
 	Timeout time.Duration
@@ -372,6 +389,11 @@ func (f *Fake) nextBootID(addr string) string {
 }
 
 func (f *Fake) completeReboot(addr string, n *Node) {
+	if n.InstalledVersion != "" && !n.FallBack {
+		n.Version = n.InstalledVersion
+	}
+
+	n.InstalledVersion = ""
 	n.Active = bytes.Clone(n.Persisted)
 	clearTry(n)
 
@@ -526,6 +548,52 @@ func (c *client) ApplyTry(ctx context.Context, node string, cfg []byte, timeout 
 	n.TryDeadline = c.f.now().Add(timeout)
 
 	return talos.ApplyResult{Mode: "TRY"}, nil
+}
+
+func (c *client) PullImage(ctx context.Context, node, image string) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodPullImage, Node: node, Config: []byte(image)})
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(n.Images, image) {
+		n.Images = append(n.Images, image)
+	}
+
+	return nil
+}
+
+var imageTag = regexp.MustCompile(`:(v\d+\.\d+\.\d+)`)
+
+func (c *client) Upgrade(ctx context.Context, node, image string) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+
+	n, err := c.lockedBegin(ctx, Op{Method: MethodUpgrade, Node: node, Config: []byte(image)})
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(n.Images, image) {
+		// LifecycleService.Upgrade looks the image up and does not pull it.
+		return fmt.Errorf("node %s: upgrade: image %s not found", node, image)
+	}
+
+	if n.UpgradeExitCode != 0 {
+		return fmt.Errorf("node %s: upgrade: exit code %d: %w", node, n.UpgradeExitCode, talos.ErrUpgradeFailed)
+	}
+
+	m := imageTag.FindStringSubmatch(image)
+	if m == nil {
+		return fmt.Errorf("node %s: upgrade: image %s has no version tag", node, image)
+	}
+
+	n.InstalledVersion = m[1]
+
+	return nil
 }
 
 func (c *client) Reboot(ctx context.Context, node string) error {

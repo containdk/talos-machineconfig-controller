@@ -91,6 +91,15 @@ name: %[1]s
 endpoints:
   - url: http://%[1]s
 `, e.registryHost())
+	// talosctl points the nodes at a DNS forwarder on the gateway, which does
+	// not answer on some workstations, such as macOS behind a local DNS proxy;
+	// the nodes then cannot pull their installer and never bootstrap.
+	if ns := os.Getenv("E2E_NAMESERVERS"); ns != "" {
+		patch += "---\napiVersion: v1alpha1\nkind: ResolverConfig\nnameservers:\n"
+		for _, addr := range strings.Split(ns, ",") {
+			patch += "  - address: " + strings.TrimSpace(addr) + "\n"
+		}
+	}
 	patchFile := filepath.Join(e.dir, "registry-mirror.yaml")
 	if err := os.WriteFile(patchFile, []byte(patch), 0o600); err != nil {
 		return err
@@ -106,7 +115,9 @@ endpoints:
 	// talosctl merges the new cluster into $KUBECONFIG and switches its
 	// current context; keep it out of the user's own kubeconfig.
 	envs := []string{"KUBECONFIG=" + filepath.Join(e.dir, "talosctl-kubeconfig")}
-	if _, err := command(ctx, envs, "talosctl", args...); err != nil {
+	// talosctl writes controlplane.yaml and worker.yaml, with the cluster's
+	// secrets, into its working directory; keep them out of the source tree.
+	if _, err := commandIn(ctx, e.dir, envs, "talosctl", args...); err != nil {
 		return err
 	}
 

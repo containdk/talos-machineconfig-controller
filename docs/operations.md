@@ -226,6 +226,16 @@ A node mid-try is still committed and a node mid-reboot is still recovered; noth
 A node whose Talos version is not the one its configuration was composed for waits in `Preflight` with the message `node runs Talos <version> and the configuration was composed for <version>; waiting for the upgrade`.
 `status.nodes[].talosVersion` shows what the node reported.
 
+With `spec.rollout.talosUpgrade: Controller`, experimental and a prototype for KUBERNETES-3832, the controller upgrades such a node itself instead of waiting, when Git names a newer version.
+Before the first drain of the rollout it pulls the installer on every node that needs it; a pull that fails three times pauses the rollout with reason `InstallerPullFailed` and upgrades no node.
+The upgrade needs the same approval as a reboot: the node waits in `AwaitingApproval`, and `RebootRequired` names `machine.install.image` or `UnattendedInstallConfig/installer.image`.
+Once approved, the node is drained, `Upgrading` installs the new version into the inactive boot slot, and the node reboots into it.
+Back on the new version, it returns to `Preflight` still cordoned, and the configuration composed for that version is dry-run and applied like any other change; a change that needs a reboot reboots it a second time.
+`status.nodes[].upgrade` shows the versions, whether the installer was pulled and installed, and the last pull error.
+An older version in Git pauses the node with reason `TalosDowngrade`.
+An installer that exits non-zero, or a node that comes back on its old version, fails the node, which stays cordoned.
+The controller never upgrades the node it runs on, nor a control plane of a cluster with one or two etcd members.
+
 The same holds for Kubernetes, against the versions in the tags of the composed component images.
 The kubelet is compared with the version the node's Kubernetes `Node` reports, and on a control plane `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` are compared with the image of the node's own `kube-apiserver` pod.
 A configuration that names a newer version waits in `Preflight` with a message that ends `waiting for the Kubernetes upgrade`, until tuppr's `KubernetesUpgrade` has reached the node.

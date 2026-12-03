@@ -31,9 +31,30 @@ func (e *APIError) GRPCStatus() *status.Status {
 	return status.New(e.Code, e.Message)
 }
 
+// upgradeError is an installer that exited non-zero. last is its last
+// progress line, which names an image or a step, never configuration.
+type upgradeError struct {
+	code int32
+	last string
+}
+
+func (e *upgradeError) Error() string {
+	if e.last == "" {
+		return fmt.Sprintf("installer exited with code %d", e.code)
+	}
+
+	return fmt.Sprintf("installer exited with code %d; last progress: %s", e.code, e.last)
+}
+
+func (e *upgradeError) Unwrap() error { return ErrUpgradeFailed }
+
 func wrapError(node, op string, err error) error {
 	if err == nil {
 		return nil
+	}
+
+	if ue, ok := errors.AsType[*upgradeError](err); ok {
+		return fmt.Errorf("node %s: %s: %w", node, op, ue)
 	}
 
 	if errors.Is(err, context.Canceled) || errors.Is(err, ErrNotPersisted) {
