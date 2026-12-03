@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: talos-machineconfig-controller-metrics
+  namespace: talos-system
+  labels:
+    app.kubernetes.io/name: talos-machineconfig-controller
+spec:
+  selector:
+    app.kubernetes.io/name: talos-machineconfig-controller
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP

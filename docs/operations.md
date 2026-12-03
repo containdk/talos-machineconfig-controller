@@ -1,6 +1,7 @@
 # Operations
 
-This document covers the day-to-day handling of the controller on the management cluster: reading progress, starting a set, approving a reboot, resuming and suspending, and recovering from a failure.
+This document covers the day-to-day handling of the controller on the management cluster: reading progress, starting a set, approving a reboot, resuming and suspending, recovering from a failure, and the events it records.
+[metrics.md][metrics] lists the metrics and alerts.
 All objects live in the namespace `talos-system`.
 `mcs` is the short name of `MachineConfigSet`.
 The examples use the set `workload` from [config/samples/][samples].
@@ -362,4 +363,53 @@ A node whose intermediate configuration cannot be built pauses with reason `Inte
 Apply that document without the version change first.
 An older version in Git still pauses with `KubernetesDowngrade`.
 
+## 16. Events and notifications
+
+The controller records Kubernetes events on the `MachineConfigSet`, with the action `Reconcile` and a stable reason.
+An event message carries node names, revisions, digests and configuration paths, never a value.
+Read them with:
+
+```shell
+kubectl -n talos-system get events --field-selector involvedObject.kind=MachineConfigSet,involvedObject.name=workload
+```
+
+| Reason | Type | Raised when |
+| :--- | :--- | :--- |
+| `RolloutStarted` | Normal | A rollout is pinned to a revision and digest. |
+| `RolloutCompleted` | Normal | Every node of the rollout runs the revision. The message names nodes left out: not installed, in maintenance mode or held. |
+| `RolloutResumed` | Normal | The resume annotation restarted a paused rollout. |
+| `ApprovalRequired` | Normal | A node starts waiting for an approval. The message carries the digest to approve. Raised once per wait. |
+| `BreakGlassApproval` | Warning | The approval came from the `talos.netic.dk/approve-reboot` annotation. |
+| `NodeDraining` | Normal | A node is drained for a reboot. Warning when a node was uncordoned by someone else and is drained again. |
+| `NodeRebooting` | Normal | A node is rebooted. |
+| `RebootReissued` | Warning | A reboot Talos never acknowledged is issued a second time. |
+| `NodeUpgrading`, `NodeUpgraded` | Normal | A Talos upgrade is installed on a node, and the node runs the new version. |
+| `KubernetesUpgradeStep` | Normal | A Kubernetes upgrade moves to its next step. |
+| `EtcdLeadershipForfeited` | Normal | A control plane handed over etcd leadership before its reboot. |
+| `NodeCompleted` | Normal | A node runs the desired configuration. |
+| `NodeFailed` | Warning | A node failed and the rollout stops, section 8. |
+| `NodeHeld`, `NodeReleased` | Normal | A hold was set on a node or removed, section 13. |
+| `NodeInMaintenance` | Warning | A node that was running is in maintenance mode, section 14. |
+| `NodeRemoved` | Normal | A node is no longer in the source. |
+| `ActionFailed` | Warning | An action failed, such as a Talos call that got no answer. Decide retries or fails the node. |
+| A pause reason | Warning | The rollout or a node paused. The reason is the one the `Stalled` condition carries, such as `DryRunRejected`, `EtcdQuorum` or `SingleControlPlane`; [metrics.md][metrics] section 3.1 lists them. Raised when the pause starts or its message changes. |
+| A stall reason | Warning | The set cannot be reconciled and nothing changes until someone acts: `ConflictingSet`, `ClusterNotFound`, `SourceNamespaceNotAllowed`, `InvalidConfiguration`, `SnapshotNotFound`, `SecretNotFound` or `SecretInvalid`. Raised when the stall starts or its reason changes. |
+
+A source that is not ready yet raises no event; the `SourceReady` condition and the `TalosMachineConfigSourceNotReady` alert report it.
+
+### 16.1. Routing events and alerts
+
+The Flux notification-controller cannot route these events.
+Its `Alert` accepts event sources of the Flux kinds only, such as `GitRepository` and `Kustomization`: the `kind` of `spec.eventSources` is an enum in the API.
+It also does not read Kubernetes events from the API server; Flux's own controllers post their events to its receiver.
+An `Alert` on the `Kustomization` that applies the `MachineConfigSet` reports that the manifest was applied, not what the rollout did.
+
+Route the rollout's state through one of these instead:
+
+- The metrics and the `PrometheusRule` in `config/prometheus/`, through Alertmanager. They cover a paused rollout, a failed node, an approval left waiting, a source that is not ready, drift in `DiffOnly`, and a controller that stopped reconciling. [metrics.md][metrics] describes them. This is the supported path.
+- A Kubernetes event exporter that watches events and forwards them to a chat or webhook receiver, filtered on `involvedObject.kind: MachineConfigSet` and the reasons above. Every event is then delivered, including the normal ones such as `NodeCompleted`.
+
+Decision 42 in [decisions.md](decisions.md) records why the controller does not post to the notification-controller itself.
+
+[metrics]: metrics.md
 [samples]: ../config/samples/
