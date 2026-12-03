@@ -334,6 +334,10 @@ func (d *decider) kubernetesPreflight(n *v1alpha1.NodeStatus, obs Observation, k
 	if d.in.ApprovedDigest != d.st.Rollout.Digest {
 		return d.awaitApproval(n)
 	}
+	// A step restarts a component, and is bounded by the try's timeout.
+	if d.windowGate(n, obs, d.t.tryTimeout, fmt.Sprintf("the %s step on %s", s, n.Name)) {
+		return false
+	}
 	if msg := d.commonGates(n, obs, false); msg != "" {
 		return d.waitPreflight(n, msg)
 	}

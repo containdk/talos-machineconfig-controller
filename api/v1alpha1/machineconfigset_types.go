@@ -121,6 +121,59 @@ type DrainPolicy struct {
 	Timeout metav1.Duration `json:"timeout,omitempty"`
 }
 
+// Weekday is a day of the week.
+// +kubebuilder:validation:Enum=Monday;Tuesday;Wednesday;Thursday;Friday;Saturday;Sunday
+type Weekday string
+
+// UpgradeWindow is the time during which disruptive node operations may run.
+// It is open while any of its recurring or absolute windows is open.
+// +kubebuilder:validation:XValidation:rule="(has(self.recurring) && size(self.recurring) > 0) || (has(self.ranges) && size(self.ranges) > 0)",message="a window needs at least one recurring window or range"
+type UpgradeWindow struct {
+	// TimeZone is the IANA time zone the recurring windows are read in,
+	// such as Europe/Copenhagen.
+	// +kubebuilder:default=UTC
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	TimeZone string `json:"timeZone,omitempty"`
+
+	// Recurring lists windows that repeat every week.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	Recurring []RecurringWindow `json:"recurring,omitempty"`
+
+	// Ranges lists windows with a fixed start and end.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	Ranges []WindowRange `json:"ranges,omitempty"`
+}
+
+// RecurringWindow opens at a wall-clock time on the given days, in the
+// window's time zone, and stays open for a duration of elapsed time.
+// +kubebuilder:validation:XValidation:rule="duration(self.duration) > duration('0s') && duration(self.duration) <= duration('168h')",message="duration must be more than zero and at most 168h"
+type RecurringWindow struct {
+	// Days the window opens on. A window that crosses midnight belongs to
+	// the day it opens.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=7
+	// +listType=set
+	Days []Weekday `json:"days"`
+
+	// Start is the opening time as HH:MM, 24-hour.
+	// +kubebuilder:validation:Pattern=`^([01][0-9]|2[0-3]):[0-5][0-9]$`
+	Start string `json:"start"`
+
+	// Duration is how long the window stays open, such as 4h.
+	Duration metav1.Duration `json:"duration"`
+}
+
+// WindowRange is a window with a fixed start and end.
+// +kubebuilder:validation:XValidation:rule="self.end > self.start",message="end must be after start"
+type WindowRange struct {
+	Start metav1.Time `json:"start"`
+	End   metav1.Time `json:"end"`
+}
+
 // HealthCheck is a CEL expression evaluated against objects in the target cluster.
 // The expression sees the object as `object` and must return a bool.
 type HealthCheck struct {
@@ -190,6 +243,12 @@ type RolloutPolicy struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:MinLength=1
 	HeldNodes []string `json:"heldNodes,omitempty"`
+
+	// Window limits when disruptive node operations start: a drain with its
+	// reboot or Talos upgrade, and a Kubernetes upgrade step. Live changes
+	// are not limited. Without a window they start at any time.
+	// +optional
+	Window *UpgradeWindow `json:"window,omitempty"`
 
 	// +optional
 	Drain DrainPolicy `json:"drain,omitempty"`
@@ -502,6 +561,28 @@ type NodeStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
+// WindowStatus reports the upgrade window.
+type WindowStatus struct {
+	// Open is true while the window is open.
+	Open bool `json:"open"`
+
+	// ClosesAt is when the open window closes.
+	// +optional
+	ClosesAt *metav1.Time `json:"closesAt,omitempty"`
+
+	// NextOpening is when the window next opens. Empty when it does not
+	// open again within the controller's look-ahead of 14 days and no later
+	// range is configured.
+	// +optional
+	NextOpening *metav1.Time `json:"nextOpening,omitempty"`
+
+	// Message says why the window cannot be evaluated, such as an unknown
+	// time zone. Such a window never opens.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Message string `json:"message,omitempty"`
+}
+
 // MachineConfigSetStatus is the observed state of a MachineConfigSet.
 type MachineConfigSetStatus struct {
 	// +optional
@@ -526,6 +607,11 @@ type MachineConfigSetStatus struct {
 
 	// +optional
 	Rollout *RolloutStatus `json:"rollout,omitempty"`
+
+	// Window is the state of spec.rollout.window at the last reconcile.
+	// Empty when no window is configured.
+	// +optional
+	Window *WindowStatus `json:"window,omitempty"`
 
 	// Nodes is bounded by the node set in the source.
 	// +optional

@@ -181,6 +181,12 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 	}
 	if obs.NeedsReboot {
 		g := d.rebootGates(n, obs)
+		// The gates that need a person come before the window, so the
+		// operator learns of them while it is still closed.
+		if g.kind != gatePause && g.kind != gateApproval &&
+			d.windowGate(n, obs, d.t.operation(false), "the drain and reboot of "+n.Name) {
+			return false
+		}
 		switch g.kind {
 		case gateOK:
 			return d.toDraining(n, obs)
@@ -491,6 +497,11 @@ func (d *decider) toDraining(n *v1alpha1.NodeStatus, obs Observation) bool {
 // reboot: an approval withdrawn or a lease lost mid-drain stops the evictions.
 func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	obs, seen := d.in.Nodes[n.Name]
+	if !installStarted(n, obs, seen && obs.TalosReachable) {
+		if why := d.windowCutoff(n); why != "" {
+			return d.returnToService(n, why)
+		}
+	}
 	timedOut := d.since(n.PhaseStartTime) >= d.t.drainTimeout
 	hold := func(msg string) bool {
 		if timedOut {

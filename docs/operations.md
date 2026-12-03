@@ -1,6 +1,6 @@
 # Operations
 
-This document covers the day-to-day handling of the controller on the management cluster: reading progress, starting a set, approving a reboot, resuming and suspending, and recovering from a failure.
+This document covers the day-to-day handling of the controller on the management cluster: reading progress, starting a set, approving a reboot, resuming and suspending, limiting disruption to an upgrade window, and recovering from a failure.
 All objects live in the namespace `talos-system`.
 `mcs` is the short name of `MachineConfigSet`.
 The examples use the set `workload` from [config/samples/][samples].
@@ -361,5 +361,68 @@ Its message says why, and section 6 resumes it.
 A node whose intermediate configuration cannot be built pauses with reason `IntermediateConfigFailed`: Git names the image in a component document, such as `KubeletConfig`, that the node's configuration lacks.
 Apply that document without the version change first.
 An older version in Git still pauses with `KubernetesDowngrade`.
+
+## 16. Limit disruptive operations to an upgrade window
+
+`spec.rollout.window` limits when a node operation that disrupts the cluster starts: a drain with its reboot or Talos upgrade, and a step of a Kubernetes upgrade.
+Live changes still apply at any time.
+Without a window, operations start whenever the gates pass.
+Decisions 40 and 41 in [decisions.md](decisions.md) record the rules.
+
+```yaml
+spec:
+  rollout:
+    window:
+      timeZone: Europe/Copenhagen   # IANA name, UTC by default
+      recurring:
+        - days: [Tuesday, Thursday]
+          start: "22:00"           # wall-clock time in timeZone
+          duration: 4h             # elapsed time
+      ranges:                      # fixed windows, such as a planned change
+        - start: "2026-12-12T08:00:00Z"
+          end: "2026-12-12T16:00:00Z"
+```
+
+The window is open while any of its entries is open, and entries that overlap or touch count as one.
+A recurring window belongs to the day it opens, so `22:00` for `4h` on Thursday closes at 02:00 on Friday.
+Its duration is elapsed time: a window that spans a clock change closes an hour earlier or later on the wall clock.
+A start time that the clocks skip forward over starts as late as the clocks skipped, so `02:30` on such a day is `03:30`; a time that occurs twice is its first occurrence.
+
+The window lives in the `MachineConfigSet` manifest in Git, like the approval, and a change to it is reviewed like any other.
+A change takes effect at the next reconcile and does not start a new rollout.
+
+Read the state of the window:
+
+```shell
+kubectl -n talos-system get mcs workload -o jsonpath='{.status.window}{"\n"}'
+```
+
+`open` says whether it is open now, `closesAt` when the open window closes, and `nextOpening` when it next opens.
+The controller looks 14 days ahead for recurring windows; a range further ahead is still found.
+
+An operation starts only when the window stays open long enough for it to finish within the configured timeouts:
+
+| Operation | Needs, with the defaults |
+| :--- | :--- |
+| Drain and reboot | `drain.timeout` + `rebootTimeout` + three times `healthChecks.timeout`, 80 minutes. |
+| Drain and Talos upgrade | `drain.timeout` + twice `rebootTimeout` + `healthChecks.timeout`, 80 minutes. |
+| Kubernetes upgrade step | The try timeout: twice `healthChecks.timeout` + `stabilizationPeriod` + 2 minutes, 22.5 minutes. |
+
+Until then the node waits in `Preflight`, and its message starts `waiting for the upgrade window:` and names the time it can start.
+The dry run, the installer pull and the request for an approval still happen outside the window, so a rejected configuration or a missing approval shows before it opens.
+A node that waits does not take the cluster's disruption lease.
+Shorter timeouts let more nodes start in one window.
+
+When no window in the next 14 days, nor any range, is long enough, the node pauses with reason `UpgradeWindowTooShort`.
+When the window cannot be read, such as an unknown time zone, `status.window.message` says why and the node pauses with reason `InvalidUpgradeWindow`.
+Both pauses lift on their own once the window is fixed.
+
+When the window closes before a drained node's reboot or upgrade could finish, the controller looks at whether the node's next boot has changed:
+
+- The stage or the install has not started: the drain stops, the controller uncordons the node if it cordoned it, and the node returns to service unchanged. An event with reason `UpgradeWindowClosed` says so, and the node waits in `Preflight` for the next window, where it is drained again.
+- The stage or the install has started: the node finishes its reboot and verification, whatever the time.
+
+A node that fails, or does not come back, stays `Failed` and cordoned for an operator whether the window is open or not; section 8 covers it.
+A resumed node waits for the window like any other.
 
 [samples]: ../config/samples/

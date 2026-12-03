@@ -184,6 +184,7 @@ func Decide(in Input) Decision {
 	} else {
 		d.runIdle()
 	}
+	d.st.Window = d.windowStatus()
 	d.setConditions()
 	return Decision{
 		Status:       d.st,

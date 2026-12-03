@@ -226,6 +226,12 @@ spec:
     rebootPolicy: Manual           # Never | Manual
     approvedReboot:                # set by a commit once RebootRequired names the digest
       digest: sha256:...
+    window:                        # optional: when disruptive operations may start
+      timeZone: Europe/Copenhagen
+      recurring:
+        - days: [Tuesday, Thursday]
+          start: "22:00"
+          duration: 4h
     drain:
       timeout: 30m                 # sized for VM live migration
     healthChecks:
@@ -361,6 +367,10 @@ tuppr holds for nothing outside itself, so it can start an upgrade during this c
 Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Before any installer is pulled, the upgrade is refused when the installer names no digest, when the step skips a Talos minor release or the Talos support matrix refuses it, and when a Kubernetes version the node runs or its configuration names is outside what the target release supports; decisions 25 to 27. The installer is pulled and installed as `<repository>@<digest>`. The Kubernetes check against the support matrix also runs without an upgrade, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 
 Under `spec.rollout.kubernetesUpgrade: Controller` the Kubernetes version hold becomes a trigger as well, decisions 24 and 31. After the approval, the rollout moves the API servers, then the controller managers and schedulers, then the kubelets of control planes and workers, one node at a time through the live path, each with an intermediate configuration that changes only those images. `External`, the default, keeps the hold, and when Kubernetes reports no version the node's active configuration stands in for it.
+
+### 9.6. Upgrade window
+
+`spec.rollout.window` names when disruptive node operations may start: weekly recurring windows read in an IANA time zone, absolute ranges, or both. Without one, they start at any time. A drain with its reboot or Talos upgrade, and a node's Kubernetes upgrade step, start only when the window stays open long enough for them to finish within the configured timeouts; a node otherwise waits in preflight, after its dry run and its approval. A drained node whose stage or install has not started when the window can no longer fit the rest is uncordoned and returned to service unchanged, and drained again in the next window. A node whose stage or install has started finishes its reboot and verification. A node that fails is held for an operator whatever the window. Live changes are not limited. Status reports whether the window is open, when it closes and when it next opens. Decisions 40 and 41 record the rules.
 
 ## 10. Health checks
 
@@ -501,7 +511,7 @@ The composer binary ships in the same image as the controller, so one tag pins b
 
 ## 16. Out of scope
 
-Provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
+Provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, a separate rollout kind.
 
 ## 17. Open questions
 
