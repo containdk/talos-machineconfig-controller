@@ -227,6 +227,12 @@ spec:
     approvedReboot:                # set by a commit once RebootRequired names the digest
       digest: sha256:...
       id: change-1234              # optional; a new value approves another run of the same digest
+    window:                        # optional: when disruptive operations may start
+      timeZone: Europe/Copenhagen
+      recurring:
+        - days: [Tuesday, Thursday]
+          start: "22:00"
+          duration: 4h
     drain:
       timeout: 30m                 # sized for VM live migration
     healthChecks:
@@ -372,6 +378,10 @@ The controller holds a rollout on its own when it cannot see what happened, and 
 
 Decisions 38 and 39 record how.
 
+### 9.6. Upgrade window
+
+`spec.rollout.window` names when disruptive node operations may start: weekly recurring windows read in an IANA time zone, absolute ranges, or both. Without one, they start at any time. A drain with its reboot or Talos upgrade, and a node's Kubernetes upgrade step, start only when the window stays open long enough for them to finish within the configured timeouts; a node otherwise waits in preflight, after its dry run and its approval. A drained node whose stage or install has not started when the window can no longer fit the rest is uncordoned and returned to service unchanged, and drained again in the next window. A node whose stage or install has started finishes its reboot and verification. A node that fails is held for an operator whatever the window. Live changes are not limited. Status reports whether the window is open, when it closes and when it next opens. Decisions 40 and 41 record the rules.
+
 ## 10. Health checks
 
 Built in:
@@ -514,7 +524,7 @@ The composer binary ships in the same image as the controller, so one tag pins b
 
 ## 16. Out of scope
 
-Provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
+Provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, a separate rollout kind.
 
 ## 17. Open questions
 
