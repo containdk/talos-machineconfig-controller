@@ -22,6 +22,7 @@ No rule here depends on a file outside this repository.
 | `internal/diff/` | Comparison of desired and active configuration, and classification of each changed path. |
 | `internal/kubeupgrade/` | The intermediate configurations of a Kubernetes upgrade step. |
 | `internal/imageref/` | Splits a container image reference into repository, tag and digest, for the pinned Talos installer. |
+| `internal/window/` | Evaluates the upgrade window: whether it is open, when it closes, and when an operation of a given length next fits. |
 | `internal/source/` | Flux artifact fetch, verification, extraction, and the pinned snapshots. |
 | `internal/talos/` | The Talos API client behind a small interface. |
 | `internal/kubernetes/` | Target cluster access: node state, cordon, drain, CEL health checks. |
