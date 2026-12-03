@@ -25,6 +25,7 @@ const (
 func upgradeNode(name string) (DesiredNode, Observation) {
 	dn := worker(name)
 	dn.TalosVersion = talosTo
+	dn.Installer = pinnedInstaller(talosTo)
 	o := live()
 	o.TalosVersion = talosFrom
 	o.Changes = []v1alpha1.ConfigChange{{Path: "machine.install.image", Class: classUpgrade}}

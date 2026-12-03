@@ -358,7 +358,7 @@ A Kubernetes version hold sits beside it. tuppr's `KubernetesUpgrade` rewrites t
 
 tuppr holds for nothing outside itself, so it can start an upgrade during this controller's drain or reboot. Section 17 lists the ways to close that.
 
-Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Kubernetes upgrades move into the controller next, decision 24; until then the Kubernetes version hold applies under both policies.
+Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Kubernetes upgrades move into the controller next, decision 24; until then the Kubernetes version hold applies under both policies. Before any installer is pulled, the upgrade is refused when the installer names no digest, when the step skips a Talos minor release or the Talos support matrix refuses it, and when a Kubernetes version the node runs or its configuration names is outside what the target release supports; decisions 25 to 27. The installer is pulled and installed as `<repository>@<digest>`. The Kubernetes check against the support matrix also runs without an upgrade, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 
 ## 10. Health checks
 
@@ -513,7 +513,6 @@ Raised by the review of tuppr and kangal-patch, decision 20, and by decision 24:
 
 1. How the controller upgrades Kubernetes, which decision 24 gives it. The images are live configuration that is already in Git, and applying them here stops `talosctl upgrade-k8s` from rewriting node configuration outside Git. It needs an approval for a change of a component's version; one component at a time across the cluster, control planes before workers, the opposite of today's order; a home for kube-proxy and the other bootstrap manifests Talos applies only once, see the bootstrap manifests item above; and the removed-API check `upgrade-k8s` runs, which fits a CI pipeline better than the controller.
 1. Under `talosUpgrade: External`, how tuppr learns that this controller is disrupting a node. Either the controller sets tuppr's `tuppr.home-operations.com/suspend` annotation on its upgrade objects during disruptive steps, which writes to objects Flux owns, or tuppr gains an external lock upstream, such as a Lease it checks before each node.
-1. A preflight check against the Talos and Kubernetes support matrix, as kangal-patch has, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 1. Alertmanager silences held during a disruptive rollout, as tuppr holds for its upgrades, and rollout progress and pauses reported through events and the Flux notification controller.
 
 Raised while building the Kubernetes version hold, decision 22:

@@ -53,6 +53,10 @@ func (d *decider) planUpgrade(n *v1alpha1.NodeStatus, obs Observation) {
 // true once every such node has pulled. Nodes that are not reachable are
 // left out; they pull before their own upgrade.
 func (d *decider) pullInstallers(cur *v1alpha1.NodeStatus) bool {
+	if reason, msg := d.refusedUpgrade(cur); reason != "" {
+		d.pause(cur, reason, msg)
+		return false
+	}
 	var waiting, failed []string
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
@@ -101,6 +105,29 @@ func (d *decider) pullInstallers(cur *v1alpha1.NodeStatus) bool {
 		return false
 	}
 	return true
+}
+
+// refusedUpgrade returns the first refusal among the other nodes of the
+// rollout that need an upgrade, prefixed with the node's name, so that no
+// installer is pulled anywhere for a rollout that would stop partway.
+func (d *decider) refusedUpgrade(cur *v1alpha1.NodeStatus) (reason, msg string) {
+	for i := range d.st.Nodes {
+		n := &d.st.Nodes[i]
+		if n == cur || d.terminal(n) {
+			continue
+		}
+		obs, ok := d.reachable(n)
+		if !ok {
+			continue
+		}
+		if plan, _ := d.versionPlan(n, obs); plan != versionUpgrade {
+			continue
+		}
+		if reason, msg := d.upgradeRefusal(n, obs); reason != "" {
+			return reason, n.Name + ": " + msg
+		}
+	}
+	return "", ""
 }
 
 // upgrading installs the new Talos version into the inactive boot slot of a
