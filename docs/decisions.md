@@ -872,6 +872,46 @@ No other set can take the lease while a pull or an install runs, however long it
 A node whose install keeps being interrupted fails after three attempts, as one with transport failures does.
 That Talos keeps installing after the client that started the install disconnects is not verified; if it does not, the repeated install runs from the start.
 
+## 37. The leader hands over the node it runs on to a second replica
+
+**Context.**
+The controller never drains or reboots the node it runs on, so a rollout of the cluster it runs in used to pause at that node until an operator moved the controller.
+A Talos upgrade of the management cluster reaches every node, so that pause came every time.
+Leader election alone does not let a replica give the work to another one: a controller-runtime manager that loses leadership stops, and a process restarted during an outage looks the same to a successor as one that handed over cleanly.
+
+**Decision.**
+The Deployment runs two replicas, on different nodes, with a PodDisruptionBudget of `minAvailable: 1`.
+Every replica, leading or not, keeps a presence Lease of its own renewed in the controller's namespace, `talos-replica-<pod>`, holding the process identity and the node it runs on.
+The identity is the pod name and a random suffix generated at process start, so a restarted container has a new one.
+
+When the rollout reaches the node the leader runs on, and every other reboot gate passes, the leader records a handover in `status.rollout.handover` and gives up leadership.
+The record names the rollout digest, the node, the leader's identity, the identities of the replicas whose presence Lease was live on another node, when it was recorded, and a deadline three leader-election lease durations later.
+The status is persisted before the leader cancels its manager, which releases the leader-election Lease; the process then exits and its container restarts as a standby with a new identity.
+The node stays in `Preflight`: nothing has been done to it.
+
+The replica that takes leadership finds the record before any node moves and continues only when both hold:
+
+- its own identity is one of the successors the record names, which proves its process was already running when the record was written;
+- it took leadership before the deadline.
+
+It then records itself in `acceptedBy`, runs the node's gates again, and drains, stages and reboots the node once.
+The record is cleared when that node completes.
+In any other case it cannot tell a clean handover from one an outage interrupted and outlived, so it holds the rollout in `status.rollout.hold` with the reason `HandoverUnverified`, and touches no node until a resume.
+
+The proof is the identity rather than a comparison of the successor's start time with the record's timestamp: the two times come from different nodes' clocks, and an identity that was live when the record was written cannot belong to a process started later.
+Only the deadline compares two clocks, the leader's and the successor's, and its three lease durations, 45 seconds with the defaults, are far wider than the clock skew of synchronised nodes.
+
+The node pauses with `ControllerNode` before the drain when no other replica runs on another node, and continues once one does.
+The leader also waits while another `MachineConfigSet` has a node in a disruptive phase, `Draining` through `Recovering`, so its successor never inherits a disruptive step it did not see start.
+The only control plane of the cluster the controller runs on is still never rebooted: the `SingleControlPlane` and `EtcdQuorum` pauses come before the handover.
+
+**Consequences.**
+A Talos upgrade of the cluster the controller runs on needs no operator at the controller's own node, as long as two nodes can run a replica.
+The pod anti-affinity is required rather than preferred, so a cluster with one schedulable node runs one replica, and the rollout pauses at that node as before.
+The Deployment's rolling update replaces one replica at a time without a surge pod, since a surge pod has no node to go to.
+A successor that loses the race to the leader's restarted container holds the rollout rather than continuing it; the restart backoff makes that rare.
+Leader election runs with controller-runtime's default timings, now written out in the binary: a 15-second lease, a 10-second renew deadline and a 2-second retry period.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md

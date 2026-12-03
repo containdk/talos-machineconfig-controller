@@ -2,11 +2,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-logr/logr"
@@ -27,6 +29,15 @@ import (
 )
 
 const leaderElectionID = "talos-machineconfig-controller.netic.dk"
+
+// Leader election timings, controller-runtime's defaults written out: a
+// handover's deadline is three lease durations, and the standby takes a
+// released lease within one retry period.
+const (
+	leaseDuration = 15 * time.Second
+	renewDeadline = 10 * time.Second
+	retryPeriod   = 2 * time.Second
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -59,6 +70,18 @@ func run() error {
 		return fmt.Errorf("POD_NAMESPACE must be set")
 	}
 	nodeName := os.Getenv("NODE_NAME")
+	podName := os.Getenv("POD_NAME")
+	if podName == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return fmt.Errorf("POD_NAME is not set and the host name is unknown: %w", err)
+		}
+		podName = host
+	}
+	identity, err := controller.NewReplicaIdentity(podName)
+	if err != nil {
+		return err
+	}
 
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, sourcev1.AddToScheme, v1alpha1.AddToScheme} {
@@ -82,6 +105,9 @@ func run() error {
 		LeaderElection:          leaderElect,
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: namespace,
+		LeaseDuration:           new(leaseDuration),
+		RenewDeadline:           new(renewDeadline),
+		RetryPeriod:             new(retryPeriod),
 		// The process exits right after the manager stops, so stepping down early is safe.
 		LeaderElectionReleaseOnCancel: true,
 	})
@@ -100,7 +126,31 @@ func run() error {
 	talosFactory := talos.NewFactory()
 	kubeFactory := kubernetes.NewFactory(cfg)
 
-	ctx := ctrl.SetupSignalHandler()
+	// Cancelling ctx stops the manager and releases leadership, which is how
+	// a replica hands over the node it runs on. The process then exits and
+	// is restarted as a standby with a new identity.
+	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
+	defer stop()
+	replica := &controller.Replica{
+		Identity:      identity,
+		Pod:           podName,
+		Node:          nodeName,
+		Namespace:     namespace,
+		Client:        mgr.GetClient(),
+		Reader:        mgr.GetAPIReader(),
+		LeaseDuration: leaseDuration,
+		StepDown:      stop,
+	}
+	if err := mgr.Add(replica); err != nil {
+		return fmt.Errorf("adding the replica's presence: %w", err)
+	}
+	go func() {
+		select {
+		case <-mgr.Elected():
+			replica.MarkLeading(time.Now())
+		case <-ctx.Done():
+		}
+	}()
 	if err := controller.SetupIndexes(ctx, mgr); err != nil {
 		return fmt.Errorf("registering indexes: %w", err)
 	}
@@ -114,6 +164,7 @@ func run() error {
 		Kubernetes:          kubeFactory,
 		ControllerNamespace: namespace,
 		ControllerNodeName:  nodeName,
+		Replica:             replica,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up MachineConfigSet controller: %w", err)
 	}

@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - manager.yaml
+  - pdb.yaml
 images:
   - name: controller
     newName: ghcr.io/containdk/talos-machineconfig-controller

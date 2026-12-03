@@ -6,8 +6,16 @@ metadata:
   labels:
     app.kubernetes.io/name: talos-machineconfig-controller
 spec:
-  # Two replicas with leader election: one reconciles, the other takes over.
+  # Two replicas with leader election, on different nodes: one reconciles,
+  # and the other takes over, also when the leader hands over the node it
+  # runs on before that node is drained.
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # A surge pod has no node to go to while each replica holds one.
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: talos-machineconfig-controller
@@ -24,14 +32,13 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       affinity:
+        # Two replicas on one node could not hand that node over.
         podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                topologyKey: kubernetes.io/hostname
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: talos-machineconfig-controller
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: talos-machineconfig-controller
       containers:
         - name: controller
           image: controller
@@ -51,6 +58,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # Names the replica's presence Lease.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
           ports:
             - name: metrics
               containerPort: 8080
