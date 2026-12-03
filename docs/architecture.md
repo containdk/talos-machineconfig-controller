@@ -118,7 +118,7 @@ The phases of a node in a rollout:
 | Phase | What happens | Leaves when |
 | :--- | :--- | :--- |
 | `Pending` | Waits for its turn and for the cooldown after the previous node. | It is the next node in order. |
-| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. Under `kubernetesUpgrade: Controller`, a revision that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade`, and a Kubernetes version more than one minor release ahead with `KubernetesVersionSkip`. An unsupported Kubernetes version pauses with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
+| `Preflight` | The holds: a tuppr upgrade in progress, and a node whose Talos or Kubernetes version differs from the one its configuration names. The support matrix: a Kubernetes version the configuration's Talos release does not support. Then a dry run validates the configuration on the node. Then the gates: health checks, budget, etcd quorum, and for a reboot the approval, the lease and the controller-node rule, which hands the controller's own node over to the other replica, section 8.1. Under `talosUpgrade: Controller`, an upgrade is checked for a pinned installer, a supported version step and supported Kubernetes versions on every node of the rollout before any installer is pulled. | No hold applies, the dry run is accepted and the gates pass. A configuration that would downgrade Kubernetes pauses the node with `KubernetesDowngrade`. Under `kubernetesUpgrade: Controller`, a revision that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade`, and a Kubernetes version more than one minor release ahead with `KubernetesVersionSkip`. An unsupported Kubernetes version pauses with `UnsupportedKubernetesVersion`. An upgrade pauses with `TalosDowngrade`, `InstallerNotPinned` or `UnsupportedVersionStep`. A rejected dry run pauses it with `DryRunRejected`. |
 | `AwaitingApproval` | The change needs a reboot, or moves a Kubernetes component to another version, and the rollout digest is not approved, or its approval was used by another run. | `spec.rollout.approvedReboot` names the digest with an ID no node records as used by another run. The run then claims the approval in `status.rollout.approval`, and the controller records the claim in a node's META partition before it disrupts that node. |
 | `Applying` | The configuration is active in `try` mode, with a timeout that covers verification. | The active slot matches. |
 | `Verifying` | Talos health, node readiness, the API server on a control plane, etcd health and the CEL checks hold for the stabilisation period. | The period passed. A node that reverted its try fails here. |
@@ -177,9 +177,10 @@ If the snapshot is missing while a rollout is active, the rollout stalls.
 
 ## 8. Leases
 
-Two kinds of Lease are in play.
+Three kinds of Lease are in play.
 
-- Leader election. Two replicas run, and one reconciles at a time.
+- Leader election. Two replicas run on different nodes, and one reconciles at a time.
+- Presence, one per replica, named `talos-replica-<pod>` in the controller's namespace. Every replica renews its own, leading or not, with its process identity and the node it runs on, so the leader knows which replicas could take over from it.
 - The disruption lease, one per Talos cluster, named `talos-disruption-<cluster>` in the controller's namespace. A `MachineConfigSet` must hold it for every disruptive step, from `Draining` onwards. It allows one disruptive operation per cluster at a time. Every reconcile of the holder renews it, and so does every pull or install the holder runs, every third of the lease duration, [decisions.md][decisions] entry 36. It expires only when the holder stops reconciling and runs no such call.
 
 The operation runner needs leader election like the reconcilers.
@@ -187,6 +188,15 @@ When the manager stops, the runner cancels its calls and waits for them to retur
 
 Leader election alone is not an exactly-once guarantee.
 State is always re-observed from Talos and Kubernetes after a restart or a leadership change.
+
+### 8.1. Handover of the controller's own node
+
+When a rollout reaches the node the leader runs on and every other reboot gate passes, the leader writes `status.rollout.handover` and gives up leadership, as decision 37 in [decisions.md][decisions] records.
+The record names the digest, the node, the leader and the replicas whose presence was live on other nodes, with a deadline of three leader-election lease durations.
+The leader's process stops and restarts as a standby.
+The replica that takes over continues only when the record names it and it took leadership before the deadline; it then drains and reboots that node once.
+Otherwise it sets `status.rollout.hold` and waits for a resume.
+Without a replica on another node the node pauses with `ControllerNode` before its drain.
 
 ## 9. Multi-cluster behaviour
 

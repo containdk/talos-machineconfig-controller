@@ -48,6 +48,8 @@ func (a *actionRun) execute(ctx context.Context, act rollout.Action) error {
 		return a.r.leases.acquire(ctx, a.cluster.Name, holderIdentity(a.set))
 	case rollout.ActionReleaseLease:
 		return a.r.leases.release(ctx, a.cluster.Name, holderIdentity(a.set))
+	case rollout.ActionHandOver:
+		return a.r.stepDown(ctx)
 	case rollout.ActionDryRun:
 		return a.apply(ctx, act.Node, talos.ApplyNoReboot, true)
 	case rollout.ActionApplyTry:

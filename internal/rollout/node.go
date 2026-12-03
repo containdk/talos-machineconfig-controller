@@ -184,10 +184,12 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 		return false
 	}
 	if obs.NeedsReboot {
-		g := d.rebootGates(n, obs)
+		g := d.drainGates(n, obs)
 		switch g.kind {
 		case gateOK:
 			return d.toDraining(n, obs)
+		case gateHandover:
+			return d.handOver(n)
 		case gateApproval:
 			return d.awaitApproval(n)
 		case gatePause:
@@ -833,6 +835,10 @@ func (d *decider) complete(n *v1alpha1.NodeStatus) bool {
 	n.Try = nil
 	n.Upgrade = nil
 	n.Message = ""
+	if h := d.st.Rollout.Handover; h != nil && h.Node == n.Name && h.AcceptedBy != "" {
+		// The handed-over node is upgraded once.
+		d.st.Rollout.Handover = nil
+	}
 	d.event(false, ReasonNodeCompleted, msg)
 	if n.CordonedByController {
 		// CordonedByController stays true until an observation shows the node
@@ -934,6 +940,9 @@ const (
 	gatePause
 	gateApproval
 	gateLease
+	// gateHandover means every gate passed for the node the controller runs
+	// on, and another replica is to drain it.
+	gateHandover
 )
 
 type gate struct {
@@ -942,10 +951,21 @@ type gate struct {
 	msg    string
 }
 
-// rebootGates decides whether a node may be drained and rebooted. Gates that
-// need a person come first, so the operator learns of them before the cluster
-// is otherwise ready.
+// rebootGates decides whether a node already in its drain may go on to be
+// drained and rebooted.
 func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
+	return d.gates(n, obs, false)
+}
+
+// drainGates decides whether a node in Preflight may be drained. For the node
+// the controller runs on it can also answer gateHandover.
+func (d *decider) drainGates(n *v1alpha1.NodeStatus, obs Observation) gate {
+	return d.gates(n, obs, true)
+}
+
+// gates are the reboot gates. Gates that need a person come first, so the
+// operator learns of them before the cluster is otherwise ready.
+func (d *decider) gates(n *v1alpha1.NodeStatus, obs Observation, handover bool) gate {
 	if d.in.Policy.RebootPolicy == v1alpha1.RebootPolicyNever {
 		msg := "the change needs a reboot and reboots are disabled (rebootPolicy Never)"
 		if u := n.Upgrade; u != nil && !u.Done {
@@ -959,9 +979,8 @@ func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 	if !d.approved() {
 		return gate{kind: gateApproval}
 	}
-	if d.in.Cluster.ControllerNode != "" && n.Name == d.in.Cluster.ControllerNode {
-		return gate{kind: gatePause, reason: ReasonControllerNode,
-			msg: "the controller runs on this node and never reboots the node it runs on; move it and resume"}
+	if g, ok := d.ownNodeGate(n, handover); ok {
+		return g
 	}
 	if isControlPlane(n, obs) {
 		switch d.in.Cluster.EtcdMembers {
@@ -980,6 +999,9 @@ func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
 	}
 	if !d.in.Cluster.HoldsLease {
 		return gate{kind: gateLease, msg: "waiting for the cluster's disruption lease"}
+	}
+	if g, ok := d.handoverGate(n); ok {
+		return g
 	}
 	return d.claimApproval(obs)
 }
