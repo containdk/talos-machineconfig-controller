@@ -161,6 +161,7 @@ A node that needs an earlier step than the rollout is in, such as a control plan
 When a rollout starts, the controller saves the tokenized configurations of every node in a ConfigMap owned by the `MachineConfigSet`, and records its name in `status.rollout.snapshotName`.
 The rollout then continues from the snapshot, never from a newer revision.
 A revision that arrives during a rollout waits until the rollout ends.
+The exception is a rollout paused for a reason its own configuration causes, such as a dry run the node rejected: while no node is in the middle of a change, a newer revision with another digest replaces it, [decisions.md][decisions] entry 34.
 
 The snapshot holds tokenized configuration only, the same content that is in Git, so it stores no secret.
 Tokens are resolved again from the cluster Secret on every reconcile.

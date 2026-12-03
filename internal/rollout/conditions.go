@@ -28,6 +28,8 @@ func (d *decider) setConditions() {
 	active := d.active()
 
 	switch {
+	case d.replaced != "":
+		set(v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonRolloutReplaced, d.replaced)
 	case active:
 		set(v1alpha1.ConditionReady, metav1.ConditionFalse, string(r.Phase), r.Message)
 	case len(d.diffOnlyNodes) > 0:
@@ -46,6 +48,8 @@ func (d *decider) setConditions() {
 		set(v1alpha1.ConditionReconciling, metav1.ConditionTrue, string(r.Phase), r.Message)
 	case active:
 		set(v1alpha1.ConditionReconciling, metav1.ConditionFalse, string(r.Phase), r.Message)
+	case d.replaced != "":
+		set(v1alpha1.ConditionReconciling, metav1.ConditionTrue, ReasonRolloutReplaced, d.replaced)
 	default:
 		set(v1alpha1.ConditionReconciling, metav1.ConditionFalse, "Idle", "no rollout in progress")
 	}

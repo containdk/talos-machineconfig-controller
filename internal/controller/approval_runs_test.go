@@ -150,3 +150,33 @@ func TestScenarioForeignApprovalKeyPauses(t *testing.T) {
 	assert.Equal(t, "someone else's", f.talos.metaValue(workerAddr, approvalMetaKey))
 	assert.NotContains(t, f.kube.callLog(), "Cordon w1")
 }
+
+// A rollout paused by a dry run the node rejected is replaced by the revision
+// that fixes the configuration.
+func TestScenarioNewerRevisionReplacesRejectedRollout(t *testing.T) {
+	f := newFixture(t)
+	f.talos.nodes[workerAddr].set([]byte("old"))
+	f.talos.failOp(opDryRun, fmt.Errorf("%w: node 10.0.0.2: apply configuration: InvalidArgument: machine.network: field invalid", talos.ErrRejected))
+	f.realDecide()
+
+	set := f.runUntil(10, 10*time.Second, stalledWith(rollout.ReasonDryRunRejected))
+	require.Equal(t, v1alpha1.NodePaused, nodeStatus(set, "w1").Phase)
+	pinned := set.Status.Rollout.Digest
+
+	f.talos.clearOp(opDryRun)
+	next := testNodes()
+	next[1].Tokenized = []byte("cfg-w1-fixed")
+	f.fetcher.set("rev2", next)
+	createGitRepository(t, f.ns, "repo", "rev2")
+
+	f.advance(time.Minute)
+	set = f.runUntil(30, 10*time.Second, func(s *v1alpha1.MachineConfigSet) bool {
+		return completed(s) && s.Status.Rollout.Revision == "rev2"
+	})
+	require.NotNil(t, set.Status.Rollout)
+	assert.Equal(t, "rev2", set.Status.Rollout.Revision)
+	assert.NotEqual(t, pinned, set.Status.LastAppliedDigest)
+	assert.Equal(t, "resolved:cfg-w1-fixed", string(f.talos.node(workerAddr).persisted))
+	assert.True(t, hasEvent(f.events(), "Normal "+rollout.ReasonRolloutReplaced+" revision rev2 replaces the rollout of rev1"))
+	assert.Equal(t, 0, count(f.talos.callLog(), "Apply 10.0.0.2 NoReboot resolved:cfg-w1"))
+}

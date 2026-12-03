@@ -209,6 +209,9 @@ type desiredState struct {
 	Repin bool
 	// Waiting names a newer source revision held back by the active rollout.
 	Waiting string
+	// Newer is the revision and digest of Waiting, set only while the
+	// rollout is paused, for Decide to replace it with.
+	Newer rollout.Desired
 }
 
 // Reconcile observes one MachineConfigSet, asks rollout.Decide what to do,
@@ -321,6 +324,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Held:            heldNodes(set),
 		Status:          withoutOwnConditions(set.Status),
 		Desired:         ds.Desired,
+		Newer:           ds.Newer,
 		Nodes:           obs.Nodes,
 		Cluster:         obs.Cluster,
 	})
@@ -416,6 +420,9 @@ func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1al
 			ds.Revision, ds.Nodes, ds.FromSnapshot = snap.Revision, snap.Nodes, true
 			if rev := r.sourceRevision(ctx, set); rev != "" && rev != snap.Revision {
 				ds.Waiting = rev
+				if ro.Phase == v1alpha1.RolloutPaused {
+					ds.Newer = r.newerDesired(ctx, set, secrets)
+				}
 			}
 			return r.resolve(ds, secrets)
 		case !errors.Is(err, source.ErrSnapshotNotFound):
@@ -449,6 +456,30 @@ func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1al
 	}
 	ds.Revision, ds.Nodes, ds.Repin = art.Revision, nodes, active
 	return r.resolve(ds, secrets)
+}
+
+// newerDesired loads the source's revision while a paused rollout is pinned
+// to an older one, so Decide can replace the rollout with it. A revision
+// that cannot be loaded or resolved is left waiting: it must never stop the
+// pinned rollout's reconcile.
+func (r *MachineConfigSetReconciler) newerDesired(ctx context.Context, set *v1alpha1.MachineConfigSet, secrets machineconfig.Secrets) rollout.Desired {
+	log := ctrl.LoggerFrom(ctx)
+	art, err := r.Fetcher.Fetch(ctx, set.Spec.SourceRef, set.Namespace, set.Spec.Path)
+	if err != nil {
+		log.Info("the newer revision cannot replace the paused rollout", "reason", err.Error())
+		return rollout.Desired{}
+	}
+	nodes, err := r.LoadDir(art.FS, ".")
+	if err != nil {
+		log.Info("the newer revision cannot replace the paused rollout", "revision", art.Revision, "reason", err.Error())
+		return rollout.Desired{}
+	}
+	newer, err := r.resolve(&desiredState{Revision: art.Revision, Nodes: nodes}, secrets)
+	if err != nil {
+		log.Info("the newer revision cannot replace the paused rollout", "revision", art.Revision, "reason", err.Error())
+		return rollout.Desired{}
+	}
+	return rollout.Desired{Revision: newer.Desired.Revision, Digest: newer.Desired.Digest}
 }
 
 // resolve resolves every node's configuration and computes the digests.
