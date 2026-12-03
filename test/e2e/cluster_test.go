@@ -115,7 +115,9 @@ endpoints:
 	// talosctl merges the new cluster into $KUBECONFIG and switches its
 	// current context; keep it out of the user's own kubeconfig.
 	envs := []string{"KUBECONFIG=" + filepath.Join(e.dir, "talosctl-kubeconfig")}
-	if _, err := command(ctx, envs, "talosctl", args...); err != nil {
+	// talosctl writes controlplane.yaml and worker.yaml, with the cluster's
+	// secrets, into its working directory; keep them out of the source tree.
+	if _, err := commandIn(ctx, e.dir, envs, "talosctl", args...); err != nil {
 		return err
 	}
 
