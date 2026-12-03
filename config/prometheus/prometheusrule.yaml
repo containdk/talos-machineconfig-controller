@@ -1,0 +1,101 @@
+# Alerts on the controller's metrics. docs/metrics.md describes each metric
+# and alert. Adjust the durations to the sets' spec.interval and to how long
+# a review of an approval may take.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: talos-machineconfig-controller
+  namespace: talos-system
+  labels:
+    app.kubernetes.io/name: talos-machineconfig-controller
+spec:
+  groups:
+    - name: talos-machineconfig-controller
+      rules:
+        - alert: TalosMachineConfigRolloutPaused
+          expr: |
+            max by (set_namespace, set, talos_cluster, reason) (talos_machineconfig_stalled{reason!="NodeFailed"}) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: MachineConfigSet {{ $labels.set_namespace }}/{{ $labels.set }} is stalled with reason {{ $labels.reason }}.
+            description: >-
+              The rollout to TalosCluster {{ $labels.talos_cluster }} waits for an operator.
+              Read the Stalled condition and the events with kubectl describe mcs, fix the cause and resume.
+        - alert: TalosMachineConfigNodeFailed
+          expr: |
+            max by (set_namespace, set, talos_cluster) (talos_machineconfig_nodes{phase="Failed"}) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: A node of MachineConfigSet {{ $labels.set_namespace }}/{{ $labels.set }} failed.
+            description: >-
+              {{ $value }} node(s) of TalosCluster {{ $labels.talos_cluster }} are Failed and the rollout is stopped.
+              A failed node the controller cordoned stays cordoned.
+        - alert: TalosMachineConfigApprovalPending
+          expr: |
+            max by (set_namespace, set, talos_cluster) (max_over_time(talos_machineconfig_approval_required[15m])) == 1
+          for: 24h
+          labels:
+            severity: info
+          annotations:
+            summary: MachineConfigSet {{ $labels.set_namespace }}/{{ $labels.set }} has waited for an approval for a day.
+            description: >-
+              The ApprovalRequired condition names the rollout digest to approve in spec.rollout.approvedReboot.digest.
+        - alert: TalosMachineConfigSourceNotReady
+          expr: |
+            max by (set_namespace, set, talos_cluster) (talos_machineconfig_source_ready) == 0
+            unless on (set_namespace, set) max by (set_namespace, set) (talos_machineconfig_set_suspended) == 1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: The source of MachineConfigSet {{ $labels.set_namespace }}/{{ $labels.set }} is not ready.
+            description: >-
+              The controller cannot read the desired configuration of TalosCluster {{ $labels.talos_cluster }}.
+              Read the SourceReady condition and the GitRepository's status.
+        - alert: TalosMachineConfigDriftInDiffOnly
+          expr: |
+            max by (set_namespace, set, talos_cluster) (max_over_time(talos_machineconfig_nodes{phase="OutOfSync"}[15m])) > 0
+          for: 7d
+          labels:
+            severity: info
+          annotations:
+            summary: Nodes of MachineConfigSet {{ $labels.set_namespace }}/{{ $labels.set }} differ from Git.
+            description: >-
+              {{ $value }} node(s) of TalosCluster {{ $labels.talos_cluster }} have differed from Git for a week while spec.mode is DiffOnly.
+              Review status.nodes[].changes and either fix Git or switch the set to Reconcile.
+        - alert: TalosMachineConfigNotReconciling
+          expr: |
+            time() - max by (set_namespace, set, talos_cluster) (talos_machineconfig_last_reconcile_success_timestamp_seconds) > 1800
+            unless on (set_namespace, set) max by (set_namespace, set) (talos_machineconfig_set_suspended) == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: MachineConfigSet {{ $labels.set_namespace }}/{{ $labels.set }} has not been reconciled for 30 minutes.
+            description: >-
+              The controller has not observed the nodes of TalosCluster {{ $labels.talos_cluster }} and persisted a decision for {{ $value | humanizeDuration }}.
+              Read the Ready condition and the controller log.
+        - alert: TalosMachineConfigControllerAbsent
+          expr: |
+            absent(controller_runtime_reconcile_total{controller="machineconfigset"})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: No talos-machineconfig-controller reports metrics.
+            description: >-
+              Neither replica of the controller is scraped, so no MachineConfigSet is reconciled or watched.
+        # The source of an inhibition, not a page: it fires while the
+        # controller takes a node out of service on purpose. docs/metrics.md
+        # shows the Alertmanager inhibit rule that uses it.
+        - alert: TalosMachineConfigNodeDisrupted
+          expr: |
+            max by (talos_cluster, node) (talos_machineconfig_node_disrupted) == 1
+          labels:
+            severity: none
+          annotations:
+            summary: The controller is draining, rebooting or upgrading node {{ $labels.node }} of TalosCluster {{ $labels.talos_cluster }}.
