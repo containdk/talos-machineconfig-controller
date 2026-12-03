@@ -567,6 +567,28 @@ The matrix is read from the machinery, not kept in this repository.
 An upgrade that would leave a node on a Kubernetes version its new Talos release does not support stops before any node is disrupted; the operator moves Kubernetes first.
 The check applies under `External` too, which closes the support-matrix item of [plan.md][plan] section 17.
 
+## 24. A validation error names the document and field, never a value
+
+**Context.**
+Talos validates a configuration with free-text messages, collected per document into a list, and many of them quote the rejected value.
+After resolution a value can be a secret, so the controller dropped the message and reported only that validation failed, with the bootstrap secrets it had substituted.
+An operator then had no field to look at.
+
+**Decision.**
+The controller splits the validation error into its problems and reports each as the document kind and Talos's message, such as `UnattendedInstallConfig: provisioning.diskSelector.match is required`.
+The name of a named document is left out, since it is a value too.
+A message keeps its first line, with every span in double quotes or backticks replaced by `"..."`.
+It is shown only when no word of it, and no part of a longer word, matches a word of any value in the resolved configuration; fragments shorter than three characters, such as `1` or `on`, are not compared.
+A problem whose message fails that check is reported by document kind alone, with the note that its message is withheld.
+When anything was replaced or withheld, the substituted bootstrap secrets are listed as before.
+At most five problems are listed.
+
+**Consequences.**
+The `InvalidConfiguration` condition and the log name the field for most problems: Talos messages mostly name field paths and rules.
+The check compares against every value in the configuration, not only secrets, so a message that happens to repeat a word of a harmless value, such as a machine type, is withheld too.
+A validator that printed a value transformed beyond its words, such as a decoded secret, would pass the check; none of the Talos 1.14 validators does.
+Errors from loading the configuration, before validation, are still reported without the loader's message, since the YAML decoder quotes truncated values the check cannot recognise.
+
 [contain]: contain.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md

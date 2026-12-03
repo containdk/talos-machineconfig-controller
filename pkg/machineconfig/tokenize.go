@@ -100,23 +100,30 @@ func Resolve(tokenized []byte, s Secrets) ([]byte, error) {
 		return nil, errors.New("the resolved machine configuration does not load; validate the tokenized form for the cause")
 	}
 	if _, err := cfg.ValidateAsClient(metalMode{}, validation.WithLocal(), validation.WithStrict()); err != nil {
-		// Talos validators quote the rejected value, which is now a secret, so
-		// the message is dropped. The token names point at where to look.
-		return nil, resolvedInvalidError(used)
+		return nil, resolvedInvalidError(err, docs, used)
 	}
 	return cfg.EncodeBytes(encoder.WithComments(encoder.CommentsDisabled))
 }
 
-func resolvedInvalidError(used map[string]bool) error {
+// resolvedInvalidError names the document and field each problem is in. A
+// problem whose message would quote a value, which may now be a secret, is
+// named by its document alone. When anything was hidden, the substituted
+// bootstrap secrets are listed as the place to look.
+func resolvedInvalidError(err error, docs []*yaml.Node, used map[string]bool) error {
+	problems, hidden := validationProblems(err, docs)
+	msg := strings.Join(problems, "; ")
+	if !hidden {
+		return fmt.Errorf("%w: %s", ErrResolvedInvalid, msg)
+	}
 	if len(used) == 0 {
-		return fmt.Errorf("%w; no bootstrap secret was substituted, so check the talos-secrets.yaml bundle", ErrResolvedInvalid)
+		return fmt.Errorf("%w: %s; no bootstrap secret was substituted, so check the talos-secrets.yaml bundle", ErrResolvedInvalid, msg)
 	}
 	names := make([]string, 0, len(used))
 	for n := range used {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	return fmt.Errorf("%w; check the bootstrap secrets substituted into it: %s", ErrResolvedInvalid, strings.Join(names, ", "))
+	return fmt.Errorf("%w: %s; check the bootstrap secrets substituted into it: %s", ErrResolvedInvalid, msg, strings.Join(names, ", "))
 }
 
 func substituteBootstrap(n *yaml.Node, secrets map[string]map[string]string) error {

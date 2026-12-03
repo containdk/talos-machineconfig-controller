@@ -261,4 +261,19 @@ A revision that sets the Kubernetes version in Git to the one the nodes run wait
 The `try` block of a node's status records the try in flight: when it started, the boot ID it was issued on, and `commitDeadline`, the last moment the controller commits.
 Past that moment the node is `Failed` with the message that the commit window closed; the node reverts on its own, and a resume starts a new try.
 
+## 12. A configuration fails validation
+
+The controller validates each node's resolved configuration in strict mode before it observes or applies anything.
+A configuration that fails stalls the set: `Ready` and `Stalled` carry the reason `InvalidConfiguration`, and the message names the revision, the node and each problem, at most five.
+
+```text
+Revision main@sha1:..., node worker-1: the resolved machine configuration fails validation: UnattendedInstallConfig: provisioning.diskSelector.match is required
+```
+
+Each problem starts with the document kind, followed by Talos's message.
+Talos messages often quote the rejected value, which after resolution may be a secret, so quoted text is shown as `"..."`, and a message that would still show part of a value reads `a field fails validation; the message quotes a configuration value and is withheld`.
+When anything was hidden, the message ends with the bootstrap secrets substituted into the configuration, which is where a value from outside Git comes from.
+To see the full message, resolve the configuration on a workstation that may hold the secrets and run `talosctl validate --mode metal --strict` on it.
+Decision 24 in [decisions.md](decisions.md) records the rules.
+
 [samples]: ../config/samples/
