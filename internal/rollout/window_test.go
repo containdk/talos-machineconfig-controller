@@ -1,6 +1,7 @@
 package rollout
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -458,4 +459,46 @@ func TestClosedWindowNeitherClaimsTheApprovalNorHandsOver(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A held rollout resumes by the rules of its phase, not the window: a node
+// whose install started finishes its upgrade although the window closed
+// while the rollout was held, and is not drained a second time.
+func TestResumeAfterAHoldFinishesAnInstallOutsideTheWindow(t *testing.T) {
+	in := upgradeInput("w1")
+	withWindow(t, &in, ranges([2]time.Duration{-time.Hour, 3 * time.Hour}))
+	s := newSim(t, in)
+	// The install's call is cut off, as by a restart of the controller.
+	s.upgradeFails["w1"] = 1
+	s.until(50, func(Decision) bool { return slices.Contains(s.log, "Upgrade w1") })
+	require.Equal(t, v1alpha1.NodeUpgrading, s.node("w1").Phase)
+
+	// A new process takes over, and the window closes while it is held.
+	s.in.Replica.Adopting = true
+	withWindow(t, &s.in, ranges([2]time.Duration{10 * time.Hour, 14 * time.Hour}))
+	d := s.step()
+	require.NotNil(t, d.Status.Rollout.Hold)
+	assert.Equal(t, ReasonTakeoverUnverified, d.Status.Rollout.Hold.Reason)
+	assert.Empty(t, d.Actions)
+
+	s.in.Replica.Adopting = false
+	s.in.ResumeRequested = true
+	d = s.step()
+	s.in.ResumeRequested = false
+	assert.Nil(t, d.Status.Rollout.Hold)
+
+	s.until(200, finished)
+	assert.Equal(t, 2, countOf(s.log, "Upgrade w1"), "the install is repeated once; %v", s.log)
+	assert.Equal(t, 1, countOf(s.log, "Cordon w1"), "the node is drained once; %v", s.log)
+	assert.Equal(t, 1, countOf(s.log, "Reboot w1"), "%v", s.log)
+}
+
+func countOf(log []string, entry string) int {
+	n := 0
+	for _, l := range log {
+		if l == entry {
+			n++
+		}
+	}
+	return n
 }
