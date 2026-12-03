@@ -15,7 +15,13 @@ import (
 	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
 )
 
-const testInstaller = "registry.example/installer:v1.14.7"
+const (
+	testInstallerDigest = "sha256:4f2b3c1d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c"
+	// testInstaller is the reference a configuration renders, with tag and digest.
+	testInstaller = "registry.example/installer:v1.14.7@" + testInstallerDigest
+	// testInstallerPinned is the reference Talos is asked to pull and install.
+	testInstallerPinned = "registry.example/installer@" + testInstallerDigest
+)
 
 // upgradeFixture serves configurations that name testInstaller and Talos
 // v1.14.7, on nodes that run v1.14.5.
@@ -55,7 +61,7 @@ func TestPullInstaller(t *testing.T) {
 			rollout.Action{Type: rollout.ActionPullInstaller, Node: "w1"})
 
 		f.mustReconcile()
-		assert.Equal(t, []string{"PullImage 10.0.0.1 " + testInstaller, "PullImage 10.0.0.2 " + testInstaller}, f.talos.callLog())
+		assert.Equal(t, []string{"PullImage 10.0.0.1 " + testInstallerPinned, "PullImage 10.0.0.2 " + testInstallerPinned}, f.talos.callLog())
 		set := f.get(setName)
 		for _, name := range []string{"cp1", "w1"} {
 			u := nodeStatus(set, name).Upgrade
@@ -73,7 +79,7 @@ func TestPullInstaller(t *testing.T) {
 			rollout.Action{Type: rollout.ActionPullInstaller, Node: "w1"})
 
 		f.mustReconcile()
-		assert.Contains(t, f.talos.callLog(), "PullImage 10.0.0.2 "+testInstaller)
+		assert.Contains(t, f.talos.callLog(), "PullImage 10.0.0.2 "+testInstallerPinned)
 		set := f.get(setName)
 		assert.False(t, nodeStatus(set, "cp1").Upgrade.Pulled)
 		assert.NotEmpty(t, nodeStatus(set, "cp1").Upgrade.PullError)
@@ -89,6 +95,49 @@ func TestPullInstaller(t *testing.T) {
 		assert.Empty(t, f.talos.callLog())
 		assert.Contains(t, nodeStatus(f.get(setName), "w1").Upgrade.PullError, "names no versioned installer image")
 	})
+
+	t.Run("an installer without a digest pulls nothing", func(t *testing.T) {
+		f := upgradeFixture(t)
+		f.nodes[1].Tokenized = []byte("cfg-w1 talos=v1.14.7 installer=registry.example/installer:v1.14.7")
+		f.fetcher.set("rev1", f.nodes)
+		f.decide.answer = withUpgrade(v1alpha1.NodePreflight, "", rollout.Action{Type: rollout.ActionPullInstaller, Node: "w1"})
+
+		f.mustReconcile()
+		assert.Empty(t, f.talos.callLog())
+		assert.Contains(t, nodeStatus(f.get(setName), "w1").Upgrade.PullError, "names no digest")
+	})
+}
+
+func TestInstallerRef(t *testing.T) {
+	tests := []struct {
+		name    string
+		image   string
+		want    string
+		wantErr bool
+	}{
+		{name: "tag and digest", image: testInstaller, want: testInstallerPinned},
+		{name: "digest only", image: testInstallerPinned, want: testInstallerPinned},
+		{
+			name:  "registry with port",
+			image: "registry.local:5000/installer:v1.14.7@" + testInstallerDigest,
+			want:  "registry.local:5000/installer@" + testInstallerDigest,
+		},
+		{name: "tag only", image: "registry.example/installer:v1.14.7", wantErr: true},
+		{name: "registry with port, tag only", image: "registry.local:5000/installer:v1.14.7", wantErr: true},
+		{name: "no tag", image: "registry.example/installer", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := installerRef(tt.image)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.image)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestUpgradeAction(t *testing.T) {
@@ -97,7 +146,7 @@ func TestUpgradeAction(t *testing.T) {
 		f.decide.answer = withUpgrade(v1alpha1.NodeUpgrading, rollout.ActionUpgrade, rollout.Action{Type: rollout.ActionUpgrade, Node: "w1"})
 
 		f.mustReconcile()
-		assert.Equal(t, []string{"PullImage 10.0.0.2 " + testInstaller, "Upgrade 10.0.0.2 " + testInstaller}, f.talos.callLog())
+		assert.Equal(t, []string{"PullImage 10.0.0.2 " + testInstallerPinned, "Upgrade 10.0.0.2 " + testInstallerPinned}, f.talos.callLog())
 		assert.Equal(t, "v1.14.7", f.talos.node(workerAddr).installed)
 		la := nodeStatus(f.get(setName), "w1").LastAction
 		require.NotNil(t, la)

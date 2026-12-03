@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,8 +42,9 @@ func upgradePatch(t *testing.T, target string) string {
 		}
 		require.Equal(t, image, img, "the nodes name different installers")
 	}
-	next := versionTag.ReplaceAllString(image, ":"+target)
-	require.NotEqual(t, image, next, "installer %s already names %s", image, target)
+	tagged := versionTag.ReplaceAllString(image, ":"+target)
+	require.NotEqual(t, image, tagged, "installer %s already names %s", image, target)
+	next := tagged + "@" + installerDigest(t, tagged)
 	t.Logf("installer %s becomes %s", image, next)
 
 	// The patch goes where the adopted configuration names the image. Talos
@@ -63,6 +66,24 @@ func upgradePatch(t *testing.T, target string) string {
 		return liveChange + fmt.Sprintf("---\nmachine:\n  env:\n    E2E_MARKER: reboot\n  install:\n    image: %s\n", next)
 	}
 	return rebootChange + fmt.Sprintf("---\napiVersion: v1alpha1\nkind: UnattendedInstallConfig\ninstaller:\n  image: %s\n", next)
+}
+
+// installerDigest returns the digest the upgrade's installer is pinned to,
+// as a site renders <repository>:<tag>@<digest>: E2E_UPGRADE_DIGEST when set,
+// else the digest the registry serves for the tagged image. The controller
+// refuses to upgrade to an installer without one.
+func installerDigest(t *testing.T, tagged string) string {
+	t.Helper()
+	if d := getenv("E2E_UPGRADE_DIGEST", ""); d != "" {
+		return d
+	}
+	ref, err := name.ParseReference(tagged)
+	require.NoError(t, err)
+	// Anonymous, as the nodes pull it. The digest is the one the tag resolves
+	// to, an index for a multi-platform installer, which Talos pulls by.
+	desc, err := remote.Head(ref, remote.WithContext(t.Context()))
+	require.NoError(t, err, "resolving the digest of %s; set E2E_UPGRADE_DIGEST to skip the lookup", tagged)
+	return desc.Digest.String()
 }
 
 // testTalosUpgrade upgrades the workers from the cluster's Talos patch to
