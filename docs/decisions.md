@@ -757,6 +757,39 @@ a record in the target cluster's Kubernetes API, which on the self-managed Manag
 a write-back to Git, which needs a write credential and a pipeline;
 and an expiry time on the approval, which narrows the window but does not close it.
 
+## 33. Action results stop or fail a node at once where the evidence allows
+
+**Context.**
+[plan.md][plan] section 17 recorded that a failed apply or stage action failed the node only at the health or reboot timeout.
+Entries 12 and 15 had since fed most results into `Decide` through `status.nodes[].lastAction`: a rejection is `rejected`, any other error is retried up to three times, 15 seconds apart.
+Two gaps remained.
+A failure on the last attempt waited one more retry delay before the node failed.
+A reboot whose call failed on both attempts, such as a failed etcd leadership forfeit, waited for the reboot timeout, 20 minutes by default, although the node showed after two minutes that it had not rebooted.
+And a rejected dry run, latched as entry 12 describes, reported the reason `ConfigRejected` from the second decision on.
+
+**Decision.**
+The results feed `Decide` like this:
+
+| Action | The node refuses it | Another error |
+| :--- | :--- | :--- |
+| Dry run | The node pauses with `DryRunRejected`, latched. | Retried up to three times, 15 seconds apart, then `Failed`. |
+| Try, commit, staged apply | The node pauses with `ConfigRejected`, latched. | Retried the same way, while the observation shows the action has not taken effect. |
+| Talos upgrade | An installer that exits non-zero fails the node at once, entry 23. | A broken stream is retried the same way. |
+| Reboot | Talos has no refusal of its own here. | Re-issued once through the drain and its gates, entry 12. |
+
+A failure on the last attempt fails the node at once, without the retry delay.
+A reboot that failed on its last attempt fails the node as soon as the evidence a re-issue needs is there: Talos never acknowledged it, the node still runs the boot recorded before it and is healthy, and two minutes have passed.
+A reboot whose error was never recorded still waits for the reboot timeout, since nothing says it did not land.
+The latched pause of a rejected dry run keeps the reason `DryRunRejected`.
+
+A rejection stops the node at once as a pause, not as `Failed`, because nothing changed on the node and the revision is what is wrong.
+Drain steps, cordons and uncordons are Kubernetes API calls, not node verdicts; they are retried every reconcile, and the drain timeout bounds them.
+
+**Consequences.**
+A node whose reboot fails twice fails in about two minutes instead of twenty.
+The upgrade stream keeps the rules of entry 23: the installer's own failure is final, a broken stream is not.
+Nothing that changes a node is issued more often than before.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md

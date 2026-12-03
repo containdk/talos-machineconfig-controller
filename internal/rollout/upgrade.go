@@ -152,6 +152,9 @@ func (d *decider) upgrading(n *v1alpha1.NodeStatus) bool {
 			return d.fail(n, fmt.Sprintf("the Talos %s installer failed: %s", u.To, last.Error))
 		case d.since(n.PhaseStartTime) >= d.t.rebootTimeout:
 			return d.fail(n, fmt.Sprintf("Talos %s not installed within %s", u.To, d.t.rebootTimeout))
+		case last.Error != "" && last.Attempt >= maxApplyAttempts:
+			// The last attempt failed; another delay would tell no more.
+			return d.fail(n, fmt.Sprintf("installing Talos %s did not succeed in %d attempts: %s", u.To, last.Attempt, last.Error))
 		case !ok || d.since(&last.IssuedAt) < applyRetryDelay:
 			d.setMessage(n, fmt.Sprintf("installing Talos %s into the inactive boot slot", u.To))
 			d.requeue = requeueFast

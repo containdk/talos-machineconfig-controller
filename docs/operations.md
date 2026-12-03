@@ -89,7 +89,7 @@ Only an accepted dry run goes on to the gates, the approval, the try or the drai
 
 A node that rejects the configuration pauses the rollout.
 The condition `Stalled` is `True` with reason `DryRunRejected`, the node is `Paused`, and `lastAction` holds the type `DryRun`, `acknowledged: false`, `rejected: true` and the node's message with quoted values removed.
-A dry run that fails for another reason, such as the Talos API not answering, is not a rejection: `rejected` stays false and the controller issues it again, up to three times, before the node is `Failed`.
+A dry run that fails for another reason, such as the Talos API not answering, is not a rejection: `rejected` stays false and the controller issues it again, up to three times, 15 seconds apart, and the node is `Failed` as soon as the third attempt fails.
 A try, a commit or a staged apply the node refuses pauses the node the same way, with reason `ConfigRejected`.
 The controller does not retry it: the configuration in Git is wrong for that node.
 Fix it in a new revision, or if the node's state was the problem, fix that and resume as in section 6.
@@ -208,7 +208,8 @@ Nothing else in that cluster is touched until an operator resumes.
 The controller never retries a failed apply in another mode, and never reboots on an error.
 
 1. Read the node message and the events of the set, as in section 1.
-1. For a node that did not return after a reboot, check it over the Talos API:
+1. For a node that did not return after a reboot, check it over the Talos API.
+   A reboot whose call failed twice, with the node still on its old boot two minutes later, fails at once with the error, without waiting for `rebootTimeout`.
 
     ```shell
     talosctl -n <address> health
