@@ -368,7 +368,7 @@ The controller applies both documents as ignored changes, so the installer repos
 Decision 19 orders the two: tuppr upgrades a node, then the controller applies the configuration composed for the new version.
 
 Kubernetes component upgrades stay with tuppr for now.
-Whether this controller takes them over is open in [plan.md][plan] section 17; entry 24 lets a set opt in.
+Whether this controller takes them over is open in [plan.md][plan] section 17; entry 31 lets a set opt in.
 
 **Consequences.**
 A `KubernetesUpgrade` runs `talosctl upgrade-k8s`, which rewrites the kubelet and control-plane images in every node's machine configuration outside Git.

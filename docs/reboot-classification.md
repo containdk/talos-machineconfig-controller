@@ -39,7 +39,7 @@ A Kubernetes component image whose tag names another version than the node's act
 The paths are `machine.kubelet.image`, `cluster.apiServer.image`, `cluster.controllerManager.image` and `cluster.scheduler.image`, and `image` in the `KubeletConfig`, `KubeAPIServerConfig`, `KubeControllerManagerConfig` and `KubeSchedulerConfig` documents.
 Talos applies such a change live: `k8s/kubelet_service.go` restarts the kubelet and `k8s/control_plane_static_pod.go` re-renders the static pods.
 It is not left to the live path because the order matters: the [version skew policy](https://kubernetes.io/releases/version-skew-policy/) allows no kubelet, controller manager or scheduler newer than an API server it reaches, and a live change reaches each node on its own.
-The rollout does not read the class; it plans from the versions, see [decisions.md](decisions.md) entries 22 and 24.
+The rollout does not read the class; it plans from the versions, see [decisions.md](decisions.md) entries 22 and 31.
 Every other field under those prefixes, and an image of another repository with the same version, stays `Live`: it restarts the component on the version it runs, which needs no order and no approval.
 
 ## 5. Live entries in the v1alpha1 document

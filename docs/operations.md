@@ -326,7 +326,7 @@ Once it answers with a configuration, the controller compares it with Git like a
 
 ## 15. Upgrade Kubernetes
 
-With `spec.rollout.kubernetesUpgrade: Controller` the controller upgrades the Kubernetes components itself, from the image tags in Git, [decisions.md](decisions.md) entry 24.
+With `spec.rollout.kubernetesUpgrade: Controller` the controller upgrades the Kubernetes components itself, from the image tags in Git, [decisions.md](decisions.md) entry 31.
 Do not use it on a cluster where tuppr's `KubernetesUpgrade` runs.
 
 1. Upgrade Talos first, if the new Kubernetes version needs it, in its own revision.

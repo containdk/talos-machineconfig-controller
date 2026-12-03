@@ -138,7 +138,7 @@ On a failed health check, a blocked drain, a rejected dry run or a node that doe
 
 ### 6.1. Kubernetes upgrades
 
-Under `spec.rollout.kubernetesUpgrade: Controller`, a rollout whose configuration names a newer Kubernetes version than a node runs is a Kubernetes upgrade, [decisions.md][decisions] entry 24.
+Under `spec.rollout.kubernetesUpgrade: Controller`, a rollout whose configuration names a newer Kubernetes version than a node runs is a Kubernetes upgrade, [decisions.md][decisions] entry 31.
 It runs in steps, recorded in `status.rollout.kubernetesStep`, in the order the [version skew policy][skew] allows:
 
 1. `APIServer`: `kube-apiserver` on each control plane.

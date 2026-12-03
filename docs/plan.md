@@ -360,7 +360,7 @@ tuppr holds for nothing outside itself, so it can start an upgrade during this c
 
 Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Kubernetes upgrades move into the controller next, decision 24; until then the Kubernetes version hold applies under both policies. Before any installer is pulled, the upgrade is refused when the installer names no digest, when the step skips a Talos minor release or the Talos support matrix refuses it, and when a Kubernetes version the node runs or its configuration names is outside what the target release supports; decisions 25 to 27. The installer is pulled and installed as `<repository>@<digest>`. The Kubernetes check against the support matrix also runs without an upgrade, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 
-Under `spec.rollout.kubernetesUpgrade: Controller` the Kubernetes version hold becomes a trigger as well, decision 24. After the approval, the rollout moves the API servers, then the controller managers and schedulers, then the kubelets of control planes and workers, one node at a time through the live path, each with an intermediate configuration that changes only those images. `External`, the default, keeps the hold, and when Kubernetes reports no version the node's active configuration stands in for it.
+Under `spec.rollout.kubernetesUpgrade: Controller` the Kubernetes version hold becomes a trigger as well, decision 31. After the approval, the rollout moves the API servers, then the controller managers and schedulers, then the kubelets of control planes and workers, one node at a time through the live path, each with an intermediate configuration that changes only those images. `External`, the default, keeps the hold, and when Kubernetes reports no version the node's active configuration stands in for it.
 
 ## 10. Health checks
 
@@ -526,7 +526,7 @@ Raised by the review of tuppr and kangal-patch, decision 20, and by decision 24:
 
 Raised while building the Kubernetes version hold, decision 22:
 
-1. A rollout pinned before a `KubernetesUpgrade` that pauses with `KubernetesDowngrade` after it cannot finish, and the revision that names the new version waits for it, section 6. The same holds for a rollout paused by a rejected dry run. The controller needs a way to let a newer revision replace a paused rollout, or to pin the Kubernetes version outside the snapshot. Status: under `kubernetesUpgrade: Controller` nothing rewrites the images outside Git, so the Kubernetes case does not arise, decision 24. Under `External`, and for a rejected dry run, it is still open.
+1. A rollout pinned before a `KubernetesUpgrade` that pauses with `KubernetesDowngrade` after it cannot finish, and the revision that names the new version waits for it, section 6. The same holds for a rollout paused by a rejected dry run. The controller needs a way to let a newer revision replace a paused rollout, or to pin the Kubernetes version outside the snapshot. Status: under `kubernetesUpgrade: Controller` nothing rewrites the images outside Git, so the Kubernetes case does not arise, decision 31. Under `External`, and for a rejected dry run, it is still open.
 
 ## 18. Working instructions
 
