@@ -47,7 +47,11 @@ func (d *decider) step(n *v1alpha1.NodeStatus) bool {
 			// The node refused the bytes. Nothing but a new revision or a
 			// resume can change that, so the pause is latched rather than
 			// re-evaluated like the other pauses.
-			d.stall = &stall{reason: ReasonConfigRejected, message: n.Name + ": " + n.Message}
+			reason := ReasonConfigRejected
+			if la.Type == string(ActionDryRun) {
+				reason = ReasonDryRunRejected
+			}
+			d.stall = &stall{reason: reason, message: n.Name + ": " + n.Message}
 			d.requeue = 0
 			return false
 		}
@@ -224,8 +228,9 @@ func (d *decider) dryRun(n *v1alpha1.NodeStatus) bool {
 	}
 	// A transport failure, or not recorded yet because the controller is
 	// still running it or died before it did. A dry run changes nothing, so
-	// it is simply issued again.
-	if d.since(&last.IssuedAt) >= applyRetryDelay {
+	// it is simply issued again. A failure on the last attempt fails the
+	// node at once rather than after another delay.
+	if d.since(&last.IssuedAt) >= applyRetryDelay || (last.Error != "" && last.Attempt >= maxApplyAttempts) {
 		if last.Attempt >= maxApplyAttempts {
 			msg := fmt.Sprintf("the dry run did not succeed in %d attempts", last.Attempt)
 			if last.Error != "" {
@@ -393,7 +398,10 @@ func (d *decider) retry(n *v1alpha1.NodeStatus, t ActionType, what string) bool 
 		d.requeue = requeueFast
 		return false
 	}
-	if d.since(&last.IssuedAt) < applyRetryDelay {
+	// A failure on the last attempt fails the node at once; only an attempt
+	// that may still be running waits for the delay.
+	exhausted := last.Error != "" && last.Attempt >= maxApplyAttempts
+	if !exhausted && d.since(&last.IssuedAt) < applyRetryDelay {
 		d.setMessage(n, what)
 		d.requeue = requeueFast
 		return false
@@ -654,6 +662,9 @@ func (d *decider) rebooting(n *v1alpha1.NodeStatus) bool {
 		d.setMessage(n, "the reboot never reached the node; draining and checking every gate before rebooting again")
 		return false
 	}
+	if why := d.rebootFailed(n, obs, ok); why != "" {
+		return d.fail(n, why)
+	}
 	if d.since(n.PhaseStartTime) >= d.t.rebootTimeout {
 		if ok && obs.BootID == n.BootID {
 			return d.fail(n, fmt.Sprintf("node did not reboot within %s: boot ID unchanged, so the reboot failed",
@@ -680,6 +691,22 @@ func (d *decider) mayReissueReboot(n *v1alpha1.NodeStatus, obs Observation, reac
 		return false
 	}
 	return d.since(&last.IssuedAt) >= rebootRetryDelay
+}
+
+// rebootFailed returns why a reboot failed for good before the reboot
+// timeout, or "". That needs the evidence a re-issue needs, decision 12: the
+// call returned an error, Talos never acknowledged it, the node still runs
+// the boot recorded before it and is healthy, and the delay has passed. Once
+// the re-issue is spent as well, waiting for the timeout tells no more.
+func (d *decider) rebootFailed(n *v1alpha1.NodeStatus, obs Observation, reachable bool) string {
+	last := n.LastAction
+	if last == nil || last.Type != string(ActionReboot) || last.Acknowledged || last.Error == "" || n.RebootCount < maxRebootAttempts {
+		return ""
+	}
+	if !reachable || !obs.TalosHealthy || obs.BootID == "" || obs.BootID != n.BootID || d.since(&last.IssuedAt) < rebootRetryDelay {
+		return ""
+	}
+	return fmt.Sprintf("the reboot failed %d times and the node still runs the boot it had before: %s", n.RebootCount, last.Error)
 }
 
 // recovering waits for the rebooted node to run the staged configuration.

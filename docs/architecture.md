@@ -135,6 +135,7 @@ A node that is already in sync in both slots is `InSync` and takes no part.
 The health gate runs after every node, disruptive or not, and has to hold for the stabilisation period before the node commits or completes.
 After a node completes, the next one waits for `spec.rollout.cooldown`.
 On a failed health check, a blocked drain, a rejected dry run or a node that does not return, the rollout pauses and waits for an operator.
+Action results feed the next decision through `lastAction`: a rejection stops the node at once, and a transport failure is retried at most three times before the node fails, [decisions.md][decisions] entry 33.
 
 ### 6.1. Kubernetes upgrades
 
