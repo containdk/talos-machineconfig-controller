@@ -169,6 +169,13 @@ type ClusterObservation struct {
 	// HoldsLease is true when this set holds the cluster's disruption lease.
 	// Disruptive steps (Draining onwards) require it.
 	HoldsLease bool
+	// Remote is true when the controller does not run in this cluster. Only
+	// then may the only control plane of the cluster be rebooted.
+	Remote bool
+	// KubernetesAPIDown is true when the cluster's Kubernetes API did not
+	// answer: the client could not be built or the node list failed without
+	// an answer from the API server.
+	KubernetesAPIDown bool
 	// Holds lists reasons no change may start or progress on this cluster
 	// right now, such as a tuppr upgrade in progress. Each is one sentence.
 	// A node already mid-try or mid-reboot finishes; nothing new is issued.
@@ -229,6 +236,11 @@ type Replica struct {
 	// Standbys are the identities of the other running replicas on another
 	// node than Cluster.ControllerNode.
 	Standbys []string
+	// Adopting is true until this process has settled the set once: its first
+	// decision for it, or until a takeover it is waiting on is verified. A
+	// rollout with a disruptive step in flight is then held unless the
+	// handover or the expected single control-plane reboot is verified.
+	Adopting bool
 	// Busy names other MachineConfigSets with a node in a disruptive phase.
 	// The replica does not hand over while there is one, so its successor
 	// never takes over a disruptive step it did not see start.
@@ -335,4 +347,7 @@ type Decision struct {
 	// RequeueAfter is when Decide wants to be called again. Zero means use the
 	// MachineConfigSet's interval.
 	RequeueAfter time.Duration
+	// Adopted is true once the process may stop passing Replica.Adopting for
+	// this set, after the status is persisted.
+	Adopted bool
 }

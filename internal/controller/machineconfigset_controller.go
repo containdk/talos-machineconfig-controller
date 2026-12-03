@@ -143,6 +143,10 @@ type MachineConfigSetReconciler struct {
 	drains map[nodeKey]kubernetes.DrainResult
 	// actionErrors holds a failed action's error until the next reconcile writes it into the node's message.
 	actionErrors map[nodeKey]string
+	// adopted holds the sets this process has settled after taking
+	// leadership. It is lost with the process, which is the point: a new
+	// process does not know what the previous one was doing.
+	adopted map[types.NamespacedName]bool
 }
 
 type nodeKey struct {
@@ -204,6 +208,7 @@ func (r *MachineConfigSetReconciler) init() {
 		r.leases = &leaseManager{client: r.Client, reader: r.APIReader, namespace: r.ControllerNamespace, duration: r.LeaseDuration, now: r.Now}
 		r.drains = map[nodeKey]kubernetes.DrainResult{}
 		r.actionErrors = map[nodeKey]string{}
+		r.adopted = map[types.NamespacedName]bool{}
 	})
 }
 
@@ -391,6 +396,11 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 
 	if err := r.patchStatus(ctx, base, set); err != nil {
 		return ctrl.Result{}, err
+	}
+	if decision.Adopted {
+		r.mu.Lock()
+		r.adopted[setKey] = true
+		r.mu.Unlock()
 	}
 
 	if breakGlass {
@@ -715,6 +725,7 @@ func (r *MachineConfigSetReconciler) forgetSet(key types.NamespacedName) {
 			delete(r.actionErrors, k)
 		}
 	}
+	delete(r.adopted, key)
 }
 
 // tracked reports whether an action is recorded in the node's LastAction.
