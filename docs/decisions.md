@@ -1002,6 +1002,7 @@ The window limits the start of a node operation that disrupts the cluster:
 
 These are the timeouts the controller enforces on each phase, so an operation that started inside the window either finishes inside it or fails there.
 The check runs in `Preflight` after the dry run, the installer pull, the approval and the pauses that need a person, so all of those show before the window opens, and before the disruption lease is taken, so a node that waits holds nothing.
+It also runs before the approval is claimed for the run, entry 32, and before the leader hands the node it runs on over, entry 37: a run is named when its first step starts, and no process gives up leadership only to wait for the window.
 A node that waits stays in `Preflight` with a message that names when it can start, and is decided again at that time or within five minutes.
 No window ahead long enough pauses the node with `UpgradeWindowTooShort`, and a window the controller cannot read pauses it with `InvalidUpgradeWindow`; both lift once the window is fixed.
 `status.window` reports whether the window is open, when it closes, when it next opens, and why it cannot be read.

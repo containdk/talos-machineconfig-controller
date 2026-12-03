@@ -422,3 +422,40 @@ func TestWindowStatus(t *testing.T) {
 		})
 	}
 }
+
+// The window is checked before the approval is claimed and before the
+// leader hands its own node over, so neither happens for a drain that
+// cannot start yet: the run is named when it starts, and no process
+// restarts only to wait for the window.
+func TestClosedWindowNeitherClaimsTheApprovalNorHandsOver(t *testing.T) {
+	tests := []struct {
+		name string
+		in   func() Input
+		// opened are the actions once the window opens.
+		opened []Action
+	}{
+		{name: "claim", in: disruptiveInput, opened: acts(act(ActionCordon, "w1"), act(ActionDrainStep, "w1"))},
+		{name: "handover", in: ownNodeInput, opened: acts(act(ActionHandOver, ""))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := tt.in()
+			withWindow(t, &in, ranges([2]time.Duration{time.Hour, 4 * time.Hour}))
+			d := startNode(t, &in)
+			assert.Empty(t, d.Actions)
+			assert.Equal(t, preflight, node(t, d, "w1").Phase)
+			assert.Contains(t, node(t, d, "w1").Message, "waiting for the upgrade window")
+			require.NotNil(t, d.Status.Rollout)
+			assert.Nil(t, d.Status.Rollout.Approval, "no claim while the window is closed")
+			assert.Nil(t, d.Status.Rollout.Handover, "no handover while the window is closed")
+
+			in.Status, in.Now = d.Status, t0.Add(time.Hour)
+			d = Decide(in)
+			assert.Equal(t, tt.opened, d.Actions)
+			if tt.name == "claim" {
+				require.NotNil(t, d.Status.Rollout.Approval)
+				assert.Equal(t, t0.Add(time.Hour), d.Status.Rollout.Approval.ClaimedAt.Time)
+			}
+		})
+	}
+}
