@@ -114,6 +114,7 @@ The `TalosCluster` reconciler's connection check is not counted.
 ## 6. Disrupted nodes
 
 `talos_machineconfig_node_disrupted` is 1 for a node in `Draining`, `Staging`, `Upgrading`, `Rebooting` or `Recovering`, and in `Verifying` after a reboot this rollout issued.
+It is also 1 while `status.nodes[].operation` shows an install running on the node, whatever its phase; an installer pull runs on a node in service and does not count.
 Those are the phases in which the controller has cordoned, drained or rebooted the node on purpose, and a node-down or unschedulable alert for it says nothing new.
 A node that is `Failed` or `Paused` is not counted, even when it stays cordoned: a node that does not come back is what those alerts are for.
 

@@ -280,9 +280,14 @@ func (m *Metrics) observeSet(set *v1alpha1.MachineConfigSet, revision string) {
 // disrupting reports whether the controller has the node out of service on
 // purpose. Verifying counts only after a reboot this rollout issued, while
 // the node may still be settling. A Failed or Paused node does not count: a
-// node that stays down then is what alerts are for.
+// node that stays down then is what alerts are for. An install still running
+// counts whatever the phase, since it may end in a reboot of the drained
+// node; a pull does not, as it runs on a node in service.
 func disrupting(n v1alpha1.NodeStatus) bool {
 	if disruptivePhases[n.Phase] {
+		return true
+	}
+	if op := n.Operation; op != nil && op.Type == string(rollout.ActionUpgrade) {
 		return true
 	}
 	return n.Phase == v1alpha1.NodeVerifying && n.RebootCount > 0

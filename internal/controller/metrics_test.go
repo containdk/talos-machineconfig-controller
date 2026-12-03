@@ -160,8 +160,12 @@ func TestDisrupting(t *testing.T) {
 		{v1alpha1.NodeStatus{Phase: v1alpha1.NodeApplying}, false},
 		{v1alpha1.NodeStatus{Phase: v1alpha1.NodeFailed, CordonedByController: true}, false},
 		{v1alpha1.NodeStatus{Phase: v1alpha1.NodePaused, CordonedByController: true}, false},
+		// An install in the operation runner outlives a change of phase,
+		// such as a node failed by another check while the call runs.
+		{v1alpha1.NodeStatus{Phase: v1alpha1.NodeFailed, Operation: &v1alpha1.OperationStatus{Type: string(rollout.ActionUpgrade)}}, true},
+		{v1alpha1.NodeStatus{Phase: v1alpha1.NodePreflight, Operation: &v1alpha1.OperationStatus{Type: string(rollout.ActionPullInstaller)}}, false},
 	} {
-		t.Run(fmt.Sprintf("%s/%d", tc.node.Phase, tc.node.RebootCount), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%d/%v", tc.node.Phase, tc.node.RebootCount, tc.node.Operation != nil), func(t *testing.T) {
 			assert.Equal(t, tc.want, disrupting(tc.node))
 		})
 	}
