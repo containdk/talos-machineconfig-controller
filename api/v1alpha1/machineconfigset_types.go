@@ -326,6 +326,57 @@ type RolloutStatus struct {
 
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// Handover records the leading replica giving the rollout to another
+	// replica before the node it runs on is drained.
+	// +optional
+	Handover *Handover `json:"handover,omitempty"`
+
+	// Hold stops the rollout until an operator resumes it with the
+	// talos.netic.dk/resume annotation. Nothing is sent to any node meanwhile.
+	// +optional
+	Hold *RolloutHold `json:"hold,omitempty"`
+}
+
+// Handover is the record a leading replica writes before it gives up
+// leadership so that another replica drains and reboots the node it runs on.
+type Handover struct {
+	// Digest of the rollout the handover belongs to.
+	Digest string `json:"digest"`
+
+	// Node is the node the handing-over replica runs on.
+	Node string `json:"node"`
+
+	// Leader is the process identity of the replica that handed over.
+	Leader string `json:"leader"`
+
+	// Successors are the process identities of the replicas that were
+	// running on other nodes when the handover was recorded. Only one of
+	// them may continue the rollout.
+	// +kubebuilder:validation:MaxItems=8
+	Successors []string `json:"successors"`
+
+	RecordedAt metav1.Time `json:"recordedAt"`
+
+	// Deadline is three leader-election lease durations after RecordedAt. A
+	// successor that took leadership later holds the rollout.
+	Deadline metav1.Time `json:"deadline"`
+
+	// AcceptedBy is the process identity of the successor that verified the
+	// handover and continues the rollout.
+	// +optional
+	AcceptedBy string `json:"acceptedBy,omitempty"`
+}
+
+// RolloutHold is a pause that only an operator ends.
+type RolloutHold struct {
+	// Reason is a CamelCase reason, also used for the Stalled condition.
+	Reason string `json:"reason"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	Since metav1.Time `json:"since"`
 }
 
 // ConfigChange is one path that differs between the desired configuration and

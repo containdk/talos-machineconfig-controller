@@ -21,10 +21,12 @@ func (d *decider) upgradePreflight(n *v1alpha1.NodeStatus, obs Observation) bool
 	if done := d.pullInstallers(n); !done {
 		return false
 	}
-	g := d.rebootGates(n, obs)
+	g := d.drainGates(n, obs)
 	switch g.kind {
 	case gateOK:
 		return d.toDraining(n, obs)
+	case gateHandover:
+		return d.handOver(n)
 	case gateApproval:
 		return d.awaitApproval(n)
 	case gatePause:

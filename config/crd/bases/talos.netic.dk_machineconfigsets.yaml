@@ -585,6 +585,71 @@ spec:
                       Digest identifies the rollout: sha256 over the sorted node names and the
                       digests of their resolved configurations. Approvals name this value.
                     type: string
+                  handover:
+                    description: |-
+                      Handover records the leading replica giving the rollout to another
+                      replica before the node it runs on is drained.
+                    properties:
+                      acceptedBy:
+                        description: |-
+                          AcceptedBy is the process identity of the successor that verified the
+                          handover and continues the rollout.
+                        type: string
+                      deadline:
+                        description: |-
+                          Deadline is three leader-election lease durations after RecordedAt. A
+                          successor that took leadership later holds the rollout.
+                        format: date-time
+                        type: string
+                      digest:
+                        description: Digest of the rollout the handover belongs to.
+                        type: string
+                      leader:
+                        description: Leader is the process identity of the replica
+                          that handed over.
+                        type: string
+                      node:
+                        description: Node is the node the handing-over replica runs
+                          on.
+                        type: string
+                      recordedAt:
+                        format: date-time
+                        type: string
+                      successors:
+                        description: |-
+                          Successors are the process identities of the replicas that were
+                          running on other nodes when the handover was recorded. Only one of
+                          them may continue the rollout.
+                        items:
+                          type: string
+                        maxItems: 8
+                        type: array
+                    required:
+                    - deadline
+                    - digest
+                    - leader
+                    - node
+                    - recordedAt
+                    - successors
+                    type: object
+                  hold:
+                    description: |-
+                      Hold stops the rollout until an operator resumes it with the
+                      talos.netic.dk/resume annotation. Nothing is sent to any node meanwhile.
+                    properties:
+                      message:
+                        type: string
+                      reason:
+                        description: Reason is a CamelCase reason, also used for the
+                          Stalled condition.
+                        type: string
+                      since:
+                        format: date-time
+                        type: string
+                    required:
+                    - reason
+                    - since
+                    type: object
                   kubernetesStep:
                     description: |-
                       KubernetesStep is the step of the Kubernetes upgrade this rollout is
