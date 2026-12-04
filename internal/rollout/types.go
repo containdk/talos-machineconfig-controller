@@ -185,6 +185,27 @@ type Input struct {
 	// Nodes maps node name to its observation. A node missing here was not observed.
 	Nodes   map[string]Observation
 	Cluster ClusterObservation
+	// Replica is the controller process that calls Decide.
+	Replica Replica
+}
+
+// Replica describes the controller process that calls Decide, for the
+// handover of the node it runs on.
+type Replica struct {
+	// Identity is unique to the process: a restarted process has a new one.
+	Identity string
+	// LeadingSince is when this process took leadership, zero when unknown.
+	LeadingSince time.Time
+	// LeaseDuration is the leader-election lease duration. A handover's
+	// deadline is three of them after it is recorded.
+	LeaseDuration time.Duration
+	// Standbys are the identities of the other running replicas on another
+	// node than Cluster.ControllerNode.
+	Standbys []string
+	// Busy names other MachineConfigSets with a node in a disruptive phase.
+	// The replica does not hand over while there is one, so its successor
+	// never takes over a disruptive step it did not see start.
+	Busy []string
 }
 
 // ActionType is a side effect for the controller to execute after persisting status.
@@ -233,6 +254,9 @@ const (
 	ActionReboot ActionType = "Reboot"
 	// ActionUncordon uncordons the node.
 	ActionUncordon ActionType = "Uncordon"
+	// ActionHandOver gives up leadership, so that another replica drains
+	// the node this one runs on. Status already holds the handover record.
+	ActionHandOver ActionType = "HandOver"
 )
 
 // Action is one side effect.

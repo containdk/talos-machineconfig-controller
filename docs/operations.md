@@ -162,6 +162,9 @@ kubectl -n talos-system annotate --overwrite mcs workload \
 The controller acts on a value once, and records it in `status.lastHandledResume`.
 Any new value works.
 
+A rollout with `status.rollout.hold` set is held, not paused: it does not continue on its own when the cause clears, and only a resume ends it.
+The hold names its reason and since when; section 16 describes the hold after a handover.
+
 ## 7. Suspend and unsuspend
 
 `spec.suspend: true` stops all reconciliation of the set, including drift detection.
@@ -246,7 +249,8 @@ The controller pulls and installs the installer as `<repository>@<digest>`, drop
 The tag still gives the Talos version.
 
 An installer that exits non-zero, or a node that comes back on its old version, fails the node, which stays cordoned.
-The controller never upgrades the node it runs on, nor a control plane of a cluster with one or two etcd members.
+The replica on a node never upgrades it: it hands the node over to the other replica first, section 16.
+The controller never upgrades a control plane of a cluster with one or two etcd members.
 
 The same holds for Kubernetes, against the versions in the tags of the composed component images.
 The kubelet is compared with the version the node's Kubernetes `Node` reports, and on a control plane `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` are compared with the image of the node's own `kube-apiserver` pod.
@@ -361,5 +365,45 @@ Its message says why, and section 6 resumes it.
 A node whose intermediate configuration cannot be built pauses with reason `IntermediateConfigFailed`: Git names the image in a component document, such as `KubeletConfig`, that the node's configuration lacks.
 Apply that document without the version change first.
 An older version in Git still pauses with `KubernetesDowngrade`.
+
+## 16. The node the controller runs on
+
+The controller runs two replicas on different nodes, and one of them leads.
+When a rollout of the cluster the controller runs in reaches the node the leader runs on, the leader hands the rollout over to the other replica before the drain, and that replica drains and reboots the node.
+The handover shows in `status.rollout.handover` and in the events:
+
+```shell
+kubectl -n talos-system get mcs workload -o jsonpath='{.status.rollout.handover}{"\n"}'
+kubectl -n talos-system get events --field-selector reason=HandingOver
+kubectl -n talos-system get events --field-selector reason=HandoverAccepted
+```
+
+The record names the rollout digest, the node, the leader's identity, the `successors` that were running on other nodes, when it was recorded and its deadline.
+An identity is the pod name and a suffix unique to the process.
+While the leader steps down, the node message reads `handing the rollout over to another replica of the controller before draining the node it runs on`.
+The leader's process exits, and its container restarts in the same pod.
+Until a successor takes the leader-election Lease or the deadline passes, the restarted process logs `waiting for a successor to take over before joining the leader election` and does not campaign; its pod is not ready meanwhile.
+Once a successor verifies the handover, `acceptedBy` names it; the record is cleared when the node completes.
+The replicas announce themselves in Leases named `talos-replica-<pod>`:
+
+```shell
+kubectl -n talos-system get leases -l talos.netic.dk/replica=true \
+  -o custom-columns=NAME:.metadata.name,HOLDER:.spec.holderIdentity,NODE:.metadata.annotations.talos\.netic\.dk/node
+```
+
+Three outcomes need an operator:
+
+- The node pauses with reason `ControllerNode` and a message that no other replica runs on another node.
+  Make the second replica schedulable: it needs a node other than the leader's.
+  The rollout continues by itself once that replica runs.
+- The node waits with a message naming other sets mid-disruption.
+  The leader does not hand over while another set drains or reboots a node; it continues once they finish.
+- The rollout is held with reason `HandoverUnverified`.
+  The replica that took over was not one of the recorded successors, or took leadership after the deadline, so the handover may have been interrupted by an outage.
+  When no successor took over by the deadline, this is the leader's own restarted process.
+  Check that no node is half drained and the cluster is healthy, then resume as in section 6.
+  The node goes through its gates again and is drained by the replica now leading, unless that replica runs on it, in which case it is handed over again.
+
+The only control plane of the cluster the controller runs on is never handed over: section 9 still applies.
 
 [samples]: ../config/samples/

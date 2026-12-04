@@ -58,6 +58,11 @@ const (
 	// ReasonKubernetesStep marks a rollout moving to the next step of a
 	// Kubernetes upgrade.
 	ReasonKubernetesStep = "KubernetesUpgradeStep"
+	// ReasonHandingOver marks the leading replica handing the rollout to
+	// another replica before the node it runs on is drained.
+	ReasonHandingOver = "HandingOver"
+	// ReasonHandoverAccepted marks the successor verifying the handover.
+	ReasonHandoverAccepted = "HandoverAccepted"
 )
 
 // Reasons a rollout pauses, used for both the event and the Stalled condition.
@@ -97,6 +102,10 @@ const (
 	// ReasonIntermediateConfig means the intermediate configuration of a
 	// Kubernetes upgrade step could not be built, or is not a live change.
 	ReasonIntermediateConfig = "IntermediateConfigFailed"
+	// ReasonHandoverUnverified means a replica found a handover it cannot
+	// verify: it was not running when the handover was recorded, or it took
+	// leadership after the deadline. The rollout is held for an operator.
+	ReasonHandoverUnverified = "HandoverUnverified"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the
@@ -434,6 +443,13 @@ func (d *decider) runActive() {
 	if d.in.ResumeRequested {
 		d.resume()
 	}
+	if h := r.Hold; h != nil {
+		d.pauseRollout(h.Reason, h.Message)
+		return
+	}
+	if d.settleHandover() {
+		return
+	}
 	d.refreshWaitingNodes()
 	d.refreshMaintenance()
 	d.refreshHolds()
@@ -556,6 +572,10 @@ func (d *decider) terminal(n *v1alpha1.NodeStatus) bool {
 // BootID is cleared: only a new pass through Draining records one and reboots.
 func (d *decider) resume() {
 	r := d.st.Rollout
+	r.Hold = nil
+	if h := r.Handover; h != nil && h.AcceptedBy == "" {
+		r.Handover = nil
+	}
 	var resumed []string
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
@@ -621,6 +641,7 @@ func (d *decider) completeRollout() {
 	r.Phase = v1alpha1.RolloutCompleted
 	r.CompletedAt = d.nowPtr()
 	r.CurrentNode = ""
+	r.Handover = nil
 	var awaiting []string
 	for i := range d.st.Nodes {
 		n := &d.st.Nodes[i]
@@ -662,6 +683,13 @@ func (d *decider) pauseRollout(reason, msg string) {
 	r.Message = msg
 	d.stall = &stall{reason: reason, message: msg}
 	d.requeue = 0
+}
+
+// hold pauses the rollout until an operator resumes it. Unlike a pause, it
+// is not re-evaluated: it ends only with a resume.
+func (d *decider) hold(reason, msg string) {
+	d.st.Rollout.Hold = &v1alpha1.RolloutHold{Reason: reason, Message: truncate(msg), Since: d.now}
+	d.pauseRollout(reason, msg)
 }
 
 func (d *decider) reachable(n *v1alpha1.NodeStatus) (Observation, bool) {
