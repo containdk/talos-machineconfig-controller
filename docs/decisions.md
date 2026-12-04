@@ -567,6 +567,83 @@ The matrix is read from the machinery, not kept in this repository.
 An upgrade that would leave a node on a Kubernetes version its new Talos release does not support stops before any node is disrupted; the operator moves Kubernetes first.
 The check applies under `External` too, which closes the support-matrix item of [plan.md][plan] section 17.
 
+## 28. A validation error names the document and field, never a value
+
+**Context.**
+Talos validates a configuration with free-text messages, collected per document into a list, and many of them quote the rejected value.
+After resolution a value can be a secret, so the controller dropped the message and reported only that validation failed, with the bootstrap secrets it had substituted.
+An operator then had no field to look at.
+
+**Decision.**
+The controller splits the validation error into its problems and reports each as the document kind and Talos's message, such as `UnattendedInstallConfig: provisioning.diskSelector.match is required`.
+The name of a named document is left out, since it is a value too.
+A message keeps its first line, with every span in double quotes or backticks replaced by `"..."`.
+It is shown only when no word of it, and no part of a longer word, matches a word of any value in the resolved configuration; fragments shorter than three characters, such as `1` or `on`, are not compared.
+A problem whose message fails that check is reported by document kind alone, with the note that its message is withheld.
+When anything was replaced or withheld, the substituted bootstrap secrets are listed as before.
+At most five problems are listed.
+
+**Consequences.**
+The `InvalidConfiguration` condition and the log name the field for most problems: Talos messages mostly name field paths and rules.
+The check compares against every value in the configuration, not only secrets, so a message that happens to repeat a word of a harmless value, such as a machine type, is withheld too.
+A validator that printed a value transformed beyond its words, such as a decoded secret, would pass the check; none of the Talos 1.14 validators does.
+Errors from loading the configuration, before validation, are still reported without the loader's message, since the YAML decoder quotes truncated values the check cannot recognise.
+
+## 29. An operator holds a node out of rollouts by name, in the spec or by annotation
+
+**Context.**
+Omni can lock a machine so that no update touches it.
+An operator who is repairing a node, or who does not trust one, needs the same here: every rollout leaves that node alone and goes on with the others.
+`spec.suspend` stops the whole set, and a pause stops a whole rollout.
+
+**Decision.**
+`spec.rollout.heldNodes` lists node names to hold, and the annotation `talos.netic.dk/hold-nodes` on the `MachineConfigSet`, a comma-separated list, adds to it.
+The spec is the normal path: the hold is a reviewed commit with an audit trail, like an approval, entry 5.
+The annotation is the break-glass path, operable with `kubectl annotate` without waiting for a merge; a hold only ever stops changes, so it cannot be abused to cause one.
+Like the break-glass approval, it survives a Flux reconcile as long as the manifest in Git does not set that annotation, since Flux applies with server-side apply and leaves fields it does not manage alone.
+A list of names on the `MachineConfigSet` was chosen over an annotation on the Kubernetes `Node`: it lives on the management cluster beside the approvals, needs no write access to the target cluster, and works for a node that has no `Node` object, such as one that never joined or whose kubelet is broken.
+
+A held node is `Held`.
+It is not dry-run, applied, drained or rebooted, and its message says who holds it and how many paths differ.
+A node takes the hold in `Pending`, `Preflight`, `AwaitingApproval` or `Paused`, provided no try is in flight and no reboot is recorded; one further along finishes its step first, since leaving it would strand a try that reverts on its own or a reboot the controller can no longer recover.
+A held node counts as finished for the rollout, so it is never the node in progress and the next node starts without it.
+It occupies no place in the rollout; when it is unavailable, it still counts against the disruption budget, which measures how many nodes are down, not why.
+The rollout completes around it, and its message names the held nodes as waiting for the hold to be removed.
+A held node that differs from Git starts no rollout, and `status.lastAppliedRevision` does not move while one differs.
+When the hold is removed, a node in an active rollout returns to `Pending`, and a node that still differs after the rollout starts a new one.
+
+**Consequences.**
+A held node can stay out of sync for as long as the hold lasts, and later revisions still reach every other node.
+A rollout does not stay open waiting for a held node, which would hold back every later revision behind the pinned snapshot, section 7 of [architecture.md][architecture].
+A node held while it was cordoned by the controller stays cordoned until it rejoins a rollout and completes.
+
+## 30. A node in maintenance mode is recognised by asking it, without credentials
+
+**Context.**
+A Talos node without a machine configuration, freshly booted or reset, runs in maintenance mode.
+Talos 1.14 then serves its API with a certificate from a maintenance CA of its own, does not ask for a client certificate, and allows reads only.
+The controller's mTLS connection fails the handshake against such a node, so it read no configuration and acted on nothing, but it reported only a failed read, and nothing but that failure kept it from applying.
+Omni checks for maintenance mode explicitly.
+
+**Decision.**
+When the read of a node's active configuration fails for a reason other than an unreachable node, the controller asks the node whether it is in maintenance mode.
+It opens a separate connection, as `talosctl --insecure` does: it does not verify the server and presents no client certificate, and it reads only the `MachineStatus` resource.
+A stage of `maintenance` marks the node `Maintenance` in the observation, with `TalosReachable` false; any other answer, or an error, leaves the failed read as it was.
+`Decide` sends such a node nothing.
+A node that has not started a change, or has finished one, goes to the phase `Maintenance` and the rollout goes on without it, as with a node not yet installed.
+A node found in maintenance mode in the middle of a change, from the try to the uncordon, or with a reboot recorded, fails and pauses the rollout: its configuration disappeared under the controller.
+A node that was running before and is now in maintenance mode raises a warning event.
+Once the node has a configuration again, it rejoins like a node that was installed late.
+
+**Consequences.**
+The probe is the one call that does not verify the server, which section 2 of [security.md][security] otherwise requires.
+It is safe because of what crosses it and what its answer can do: no credential, no configuration and no write cross it, and the only effect of a `maintenance` answer is that the controller leaves the node alone.
+An attacker who can answer in the node's place can make the controller skip that node, and could already do so by refusing the connection.
+A running node is never probed, since its authenticated read succeeds; an unreachable node is not probed either.
+The check is exercised against a fake client and a TLS server in the unit tests; the end-to-end tests do not yet boot a node into maintenance mode.
+
+[architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md
 [reboot-classification]: reboot-classification.md
+[security]: security.md

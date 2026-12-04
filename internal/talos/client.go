@@ -205,6 +205,42 @@ func (c *client) callWith(ctx context.Context, node, op string, wrap func(node, 
 	return nil
 }
 
+// MaintenanceMode reads the machine stage over a connection that neither
+// verifies the server nor presents the client certificate, as talosctl does
+// with its insecure flag. The answer is trusted only to stop the controller
+// from acting on the node, never to act, so a spoofed answer costs no more
+// than a skipped node, and no credential or configuration crosses the
+// connection.
+func (c *client) MaintenanceMode(ctx context.Context, node string) (bool, error) {
+	if node == "" {
+		return false, errors.New("node address is empty")
+	}
+
+	if _, ok := ctx.Deadline(); !ok && c.opts.callTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.opts.callTimeout)
+
+		defer cancel()
+	}
+
+	tc, err := talosclient.New(ctx,
+		talosclient.WithMaintenanceMode(node, nil),
+		talosclient.WithGRPCDialOptions(c.opts.dialOptions...),
+	)
+	if err != nil {
+		return false, fmt.Errorf("node %s: create maintenance client: %w", node, err)
+	}
+
+	defer tc.Close()
+
+	ms, err := safe.StateGetByID[*runtimeres.MachineStatus](ctx, tc.COSI, runtimeres.MachineStatusID)
+	if err != nil {
+		return false, wrapError(node, "probe maintenance mode", err)
+	}
+
+	return ms.TypedSpec().Stage == runtimeres.MachineStageMaintenance, nil
+}
+
 // MachineConfig returns the bytes of the active MachineConfig resource.
 // Talos loads an applied configuration into a read-only container that keeps
 // the submitted bytes, and serves those bytes back, so they equal what was

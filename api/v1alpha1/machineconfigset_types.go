@@ -13,6 +13,10 @@ const (
 	// AnnotationApproveReboot is the break-glass approval path. Its value is a rollout
 	// digest. The approval committed in spec.rollout.approvedReboot is the normal path.
 	AnnotationApproveReboot = "talos.netic.dk/approve-reboot"
+
+	// AnnotationHoldNodes is the break-glass hold: a comma-separated list of
+	// node names kept out of every rollout, in addition to spec.rollout.heldNodes.
+	AnnotationHoldNodes = "talos.netic.dk/hold-nodes"
 )
 
 // Condition types.
@@ -134,6 +138,15 @@ type RolloutPolicy struct {
 	// +optional
 	ApprovedReboot *RebootApproval `json:"approvedReboot,omitempty"`
 
+	// HeldNodes names nodes the controller keeps out of every rollout. A held
+	// node is not dry-run, applied, drained or rebooted; one already in the
+	// middle of a try or a reboot finishes that step first.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	HeldNodes []string `json:"heldNodes,omitempty"`
+
 	// +optional
 	Drain DrainPolicy `json:"drain,omitempty"`
 
@@ -226,6 +239,11 @@ const (
 	NodePaused           NodePhase = "Paused"
 	NodeFailed           NodePhase = "Failed"
 	NodeAwaitingNode     NodePhase = "AwaitingNode"
+	// NodeHeld is a node an operator holds out of rollouts.
+	NodeHeld NodePhase = "Held"
+	// NodeMaintenance is a node that runs Talos in maintenance mode, without
+	// a machine configuration. The controller sends it nothing.
+	NodeMaintenance NodePhase = "Maintenance"
 )
 
 // RolloutStatus describes the active or last rollout. A rollout is pinned to one

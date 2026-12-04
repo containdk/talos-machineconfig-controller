@@ -261,4 +261,66 @@ A revision that sets the Kubernetes version in Git to the one the nodes run wait
 The `try` block of a node's status records the try in flight: when it started, the boot ID it was issued on, and `commitDeadline`, the last moment the controller commits.
 Past that moment the node is `Failed` with the message that the commit window closed; the node reverts on its own, and a resume starts a new try.
 
+## 12. A configuration fails validation
+
+The controller validates each node's resolved configuration in strict mode before it observes or applies anything.
+A configuration that fails stalls the set: `Ready` and `Stalled` carry the reason `InvalidConfiguration`, and the message names the revision, the node and each problem, at most five.
+
+```text
+Revision main@sha1:..., node worker-1: the resolved machine configuration fails validation: UnattendedInstallConfig: provisioning.diskSelector.match is required
+```
+
+Each problem starts with the document kind, followed by Talos's message.
+Talos messages often quote the rejected value, which after resolution may be a secret, so quoted text is shown as `"..."`, and a message that would still show part of a value reads `a field fails validation; the message quotes a configuration value and is withheld`.
+When anything was hidden, the message ends with the bootstrap secrets substituted into the configuration, which is where a value from outside Git comes from.
+To see the full message, resolve the configuration on a workstation that may hold the secrets and run `talosctl validate --mode metal --strict` on it.
+Decision 28 in [decisions.md](decisions.md) records the rules.
+
+## 13. Hold a node out of rollouts
+
+To keep one node out of every rollout, while it is repaired or investigated, list it in the manifest:
+
+```yaml
+spec:
+  rollout:
+    heldNodes:
+      - worker-3
+```
+
+When the hold cannot wait for a merge, annotate the live object instead, with a comma-separated list of node names:
+
+```shell
+kubectl -n talos-system annotate --overwrite mcs workload talos.netic.dk/hold-nodes=worker-3
+```
+
+The annotation adds to `heldNodes`; it does not lift a hold set there.
+Commit the hold to Git as well when it is to last, and remove the annotation afterwards:
+
+```shell
+kubectl -n talos-system annotate mcs workload talos.netic.dk/hold-nodes-
+```
+
+A held node is `Held`, and its message names the hold and the number of paths that differ.
+The controller does not dry-run, apply, drain or reboot it, and the rollout goes on with the next node.
+A node in the middle of a try or a reboot finishes that step first and is held afterwards.
+The rollout completes without the held node, and its message ends `held, waiting for the hold to be removed:` with the node names; `Ready` lists them too.
+A held node that is unavailable still counts against the disruption budget.
+
+Remove the node from `heldNodes`, or from the annotation, to release it.
+A node released during a rollout rejoins it; one released afterwards starts a new rollout of the same revision, which needs a new approval only if the digest changed.
+Decision 29 in [decisions.md](decisions.md) records why the hold is set on the `MachineConfigSet`.
+
+## 14. A node in maintenance mode
+
+A Talos node without a machine configuration, freshly booted or reset, runs in maintenance mode.
+The controller recognises it by asking the node, decision 30 in [decisions.md](decisions.md), and never applies to it or reboots it.
+
+A node in maintenance mode is `Maintenance`, with the message `Talos maintenance mode: the node has no machine configuration; the controller sends it nothing until it is installed`.
+A rollout goes on without it, and its message and `Ready` list it as `in maintenance mode`.
+A node that was running before raises a warning event with reason `NodeInMaintenance`: it was reset or lost its configuration.
+A node found in maintenance mode in the middle of a change fails and pauses the rollout.
+
+Install the node as for a new node, for example with `talosctl apply-config --insecure` and the configuration composed for it.
+Once it answers with a configuration, the controller compares it with Git like any other node; resume a paused rollout as in section 6.
+
 [samples]: ../config/samples/

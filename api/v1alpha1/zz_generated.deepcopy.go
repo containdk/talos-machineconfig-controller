@@ -314,6 +314,11 @@ func (in *RolloutPolicy) DeepCopyInto(out *RolloutPolicy) {
 		*out = new(RebootApproval)
 		**out = **in
 	}
+	if in.HeldNodes != nil {
+		in, out := &in.HeldNodes, &out.HeldNodes
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	out.Drain = in.Drain
 	out.RebootTimeout = in.RebootTimeout
 	out.Cooldown = in.Cooldown

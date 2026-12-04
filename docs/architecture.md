@@ -39,7 +39,7 @@ Flux source-controller fetches the files through the controller's own `GitReposi
 | Snapshot store | `internal/source` | Saves the tokenized configurations a rollout started with, and loads them after a restart. |
 | Configuration resolver | `pkg/machineconfig` | Replaces the tokens from the cluster Secret in memory, parses and validates the result in strict mode, and computes its digest. |
 | Comparison | `internal/diff` | Compares the desired and active configuration after normalisation, and classifies each changed path as live, ignored or needing a reboot. See [reboot-classification.md][reboot-classification]. |
-| Talos client | `internal/talos` | Reads the active and the persisted configuration, runs dry runs, applies in `try`, `no-reboot` or `staged` mode, reboots, reads boot ID, service health, etcd members and member health. Connects with the cluster's `talosconfig`. |
+| Talos client | `internal/talos` | Reads the active and the persisted configuration, runs dry runs, applies in `try`, `no-reboot` or `staged` mode, reboots, reads boot ID, service health, etcd members and member health. Connects with the cluster's `talosconfig`. After a failed read it asks the node, without credentials, whether it is in maintenance mode. |
 | Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the management cluster and the `kubeconfig-<cluster>` Secret for any other cluster. |
 | Rollout state machine | `internal/rollout` | `Decide`: from persisted status and fresh observations, returns the next status and the actions to run. |
 | Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. |
@@ -127,6 +127,8 @@ The disruptive path is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `
 The upgrade path is `Pending`, `Preflight`, `AwaitingApproval`, `Draining`, `Upgrading`, `Rebooting`, `Recovering`, then `Preflight` again and the live or disruptive path for the configuration.
 Only the disruptive and upgrade paths cordon, drain or reboot.
 A node whose Talos API does not answer is `AwaitingNode`; it is skipped and does not count against the budget.
+A node that runs Talos in maintenance mode, without a configuration, is `Maintenance`; it is skipped like a node not yet installed, and one found in that mode in the middle of a change fails, [decisions.md][decisions] entry 30.
+A node an operator holds through `spec.rollout.heldNodes` or the `talos.netic.dk/hold-nodes` annotation is `Held`; it is skipped, the rollout completes without it, and it counts against the budget only while it is unavailable, [decisions.md][decisions] entry 29.
 A node that is already in sync in both slots is `InSync` and takes no part.
 
 The health gate runs after every node, disruptive or not, and has to hold for the stabilisation period before the node commits or completes.

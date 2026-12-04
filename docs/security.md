@@ -27,6 +27,9 @@ All Secrets live in the controller's namespace, `talos-system`, beside the `Talo
 
 TLS verification against the Talos API is mandatory.
 There is no insecure mode.
+The one exception is the maintenance-mode probe, decision 30 in [decisions.md][decisions].
+After an authenticated read of a node fails, it reads the node's `MachineStatus` over a connection that neither verifies the server nor presents the client certificate, as `talosctl --insecure` does.
+Nothing but that read crosses the connection, and its answer can only stop the controller from acting on the node.
 
 The cluster Secret puts a cluster's Talos PKI in a new place, beside wherever the secrets bundle was kept after installation.
 Give it the same custody, rotation and audit as the cluster's other administrative secrets.
@@ -41,6 +44,7 @@ The management cluster's own Secret holds the PKI of the cluster it sits on, so 
 | Read machine status, boot ID, service health, etcd members | `os:reader` |
 | Dry run, try, or apply configuration in `no-reboot` or `staged` mode | `os:admin` |
 | Reboot | `os:admin` |
+| Ask whether a node is in maintenance mode | None: maintenance mode allows unauthenticated reads |
 
 Talos marks the `MachineConfig` resource type as sensitive, so reading it needs `os:admin`, as `internal/app/resources/access.go` in Talos v1.14.1 shows.
 The active and the persisted configuration are two IDs of that one type, so the persisted slot needs the same role.
@@ -82,9 +86,11 @@ A token left unresolved is an error.
 - No machine configuration, resolved or tokenized, appears in logs, status or events.
 - No Secret value appears anywhere outside memory.
 - Logs, status and events carry digests, node names, revisions and configuration field paths only.
+- A configuration that fails validation is reported by document kind and Talos's message, with quoted text removed, and only when no part of the message matches a configuration value; otherwise by document kind alone, as decision 28 in [decisions.md][decisions] records.
 - The pinned snapshot ConfigMaps hold tokenized configuration, the same content as Git, and no secret.
 - The configuration digest is computed in memory and only the digest leaves the controller.
 
 [contain.md][contain] describes how the Contain deployment uses the controller.
 
 [contain]: contain.md
+[decisions]: decisions.md

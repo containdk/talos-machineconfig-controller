@@ -59,6 +59,10 @@ type Desired struct {
 type Observation struct {
 	// TalosReachable is false when the node's Talos API did not answer.
 	TalosReachable bool
+	// Maintenance is true when the node runs Talos in maintenance mode and
+	// has no machine configuration. TalosReachable is false then, since the
+	// cluster's credentials do not reach it.
+	Maintenance bool
 	// Address is the Talos API address that answered, empty when unreachable.
 	// Decide records it in NodeStatus.Address, which section 7.1 of the plan
 	// needs when a change moves a node's address. When it is empty, Decide
@@ -162,6 +166,9 @@ type Input struct {
 	ApprovedDigest string
 	// ResumeRequested is true when the resume annotation has a new value.
 	ResumeRequested bool
+	// Held maps each node an operator holds out of rollouts to where the
+	// hold was set, for the node's message.
+	Held map[string]string
 
 	// Status is the persisted status of the MachineConfigSet.
 	Status v1alpha1.MachineConfigSetStatus

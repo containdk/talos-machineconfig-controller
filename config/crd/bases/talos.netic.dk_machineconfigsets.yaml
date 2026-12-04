@@ -214,6 +214,17 @@ spec:
                         default: 10m
                         type: string
                     type: object
+                  heldNodes:
+                    description: |-
+                      HeldNodes names nodes the controller keeps out of every rollout. A held
+                      node is not dry-run, applied, drained or rebooted; one already in the
+                      middle of a try or a reboot finishes that step first.
+                    items:
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
                   rebootPolicy:
                     default: Manual
                     description: RebootPolicy says whether the controller may reboot
