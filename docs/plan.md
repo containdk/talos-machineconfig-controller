@@ -358,7 +358,7 @@ A Kubernetes version hold sits beside it. tuppr's `KubernetesUpgrade` rewrites t
 
 tuppr holds for nothing outside itself, so it can start an upgrade during this controller's drain or reboot. Section 17 lists the ways to close that.
 
-Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Kubernetes upgrades move into the controller next, decision 24; until then the Kubernetes version hold applies under both policies. Before any installer is pulled, the upgrade is refused when the installer names no digest, when the step skips a Talos minor release or the Talos support matrix refuses it, and when a Kubernetes version the node runs or its configuration names is outside what the target release supports; decisions 25 to 27. The installer is pulled and installed as `<repository>@<digest>`. The Kubernetes check against the support matrix also runs without an upgrade, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
+Under `spec.rollout.talosUpgrade: Controller`, the supported path, the controller upgrades Talos itself, decisions 23 and 24. The Talos version hold then becomes the trigger: after the approval, the node is drained, upgraded and rebooted, and its configuration applies once it runs the new version. `External` stays the default, so a cluster that another tool upgrades keeps the holds above. Kubernetes upgrades follow the same pattern under `spec.rollout.kubernetesUpgrade: Controller`, decision 31; under `External`, the Kubernetes version hold applies. Before any installer is pulled, the upgrade is refused when the installer names no digest, when the step skips a Talos minor release or the Talos support matrix refuses it, and when a Kubernetes version the node runs or its configuration names is outside what the target release supports; decisions 25 to 27. The installer is pulled and installed as `<repository>@<digest>`. The Kubernetes check against the support matrix also runs without an upgrade, so a composed kubelet version the node's Talos cannot run is refused before it is tried.
 
 Under `spec.rollout.kubernetesUpgrade: Controller` the Kubernetes version hold becomes a trigger as well, decision 31. After the approval, the rollout moves the API servers, then the controller managers and schedulers, then the kubelets of control planes and workers, one node at a time through the live path, each with an intermediate configuration that changes only those images. `External`, the default, keeps the hold, and when Kubernetes reports no version the node's active configuration stands in for it.
 
@@ -501,7 +501,7 @@ The composer binary ships in the same image as the controller, so one tag pins b
 
 ## 16. Out of scope
 
-Kubernetes upgrades until they are built, decision 24, provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
+Provisioning and bootstrap, patch rendering, composition inside the controller, secret generation, templating, automatic reboots, forced eviction, maintenance windows, a separate rollout kind.
 
 ## 17. Open questions
 
