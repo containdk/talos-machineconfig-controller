@@ -404,7 +404,9 @@ Entry 9 is unaffected: a staged apply always creates the resource, so the check 
 ## 22. Rollouts hold for nodes on another Kubernetes version
 
 **Status.**
-Applies until the controller upgrades Kubernetes itself, entry 24.
+Applies under `kubernetesUpgrade: External`, the default.
+Under `kubernetesUpgrade: Controller`, entry 31 turns it into the trigger of an upgrade.
+Entry 34 lets a newer revision replace a rollout paused with `KubernetesDowngrade`.
 
 **Context.**
 Entry 20 leaves Kubernetes upgrades with tuppr.
@@ -695,6 +697,136 @@ The controller manager and scheduler report no version, so their step is verifie
 A set that holds only some of a cluster's control planes cannot order the others.
 tuppr's `KubernetesUpgrade` and `Controller` must not be used on the same cluster; entry 19's hold still stops the rollout while one runs.
 
+**Reconciliation with entries 26, 27, 29 and 30.**
+Entries 26 and 27, the Talos step and support-matrix checks, and this entry's checks run in one order in `Preflight`, so a node pauses for one reason at a time and never for two that contradict each other.
+After the Talos and Kubernetes downgrade checks, a rollout that upgrades both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade` before either version is checked against the support matrix, since the matrix is to be checked for the separate revisions.
+A Talos upgrade is then checked for its installer digest, its step and the Kubernetes versions, entries 25 to 27.
+Without a Talos upgrade, a Kubernetes step that skips a minor release pauses with `KubernetesVersionSkip` before the support matrix is consulted with `UnsupportedKubernetesVersion`, the same step-before-matrix order a Talos upgrade follows.
+A node that is `Held`, entry 29, or in `Maintenance`, entry 30, takes no part in planning the steps and is not sent back to `Pending` when a step starts.
+A control plane in maintenance mode runs no API server, so the check before a step moves a controller manager, scheduler or kubelet skips it, as it skips a control plane not yet installed.
+A held control plane is not skipped by that check: while it runs an older API server, the steps after `APIServer` wait until the hold is removed.
+
+## 32. An approval applies to one run, and the nodes record its use
+
+**Context.**
+An approval names a rollout digest, entry 5.
+A rollout that completes and later becomes due again with the same digest, as after drift or a node rebuilt from an older configuration, matched the approval still in Git and rebooted the nodes again without anyone deciding so.
+The record that an approval was used cannot live only in the `MachineConfigSet` status either.
+When the etcd of the cluster the controller runs in is restored to a snapshot taken before the approval was used, the status forgets the use, the approval is still in Git, and a restarted controller would start the run again.
+On the Management Cluster that manages itself, the target cluster's Kubernetes API is backed by that same etcd, so it is no better a place.
+
+**Decision.**
+`spec.rollout.approvedReboot` takes an optional `id` beside the digest, and the break-glass annotation takes `<digest>/<id>`.
+An approval is the pair, and it applies to one run of its rollout.
+
+Right before the first step an approval admits on a node, once every other gate has passed, `Decide` claims the approval for the run in `status.rollout.approval`: the digest, the ID and a run identifier taken from the time of the claim.
+The run is named at the claim, not at the rollout's start, so a status restored from after the start but before the use does not match a record written later.
+Before the controller runs any action that needs the approval on a node, it writes the claim to that node's META partition, key `0x0e`, the third key Talos reserves for users, and it stops when the write fails.
+Those actions are the cordon, the drain steps, the staged apply, the Talos upgrade and the reboot, and the try and commit of a Kubernetes upgrade step.
+An action that needs the approval and finds no claim in status is refused.
+The first write also goes, best effort, to every other node that answers, so the record outlives the loss of some of them.
+
+While an approval names the digest the nodes are compared with, the controller reads the key on every node and passes the records to `Decide`.
+An approval that a node records as used by a run other than the claim in status is not an approval: the node waits in `AwaitingApproval`, and `ApprovalRequired` has the reason `ApprovalUsed` and names the run and the node.
+An approval with a new ID approves the run.
+
+The value is a header line and at most eight records, newest first, one per line: the digest, the run and the ID.
+A value without the header, or with a line the controller cannot parse, belongs to someone else.
+The controller never overwrites it, and the node pauses with the reason `ApprovalRecordUnavailable`.
+
+**Consequences.**
+A completed rollout that becomes due again asks for a new approval, which closes the drift item of [plan.md][plan] section 17.
+After an etcd restore to before the use, the records on the nodes still show the approval as used, and the restarted controller waits for a new one.
+META is a partition on each node's disk, apart from etcd and from the `STATE` partition, and an upgrade or a reboot keeps it.
+On the Management Cluster that manages itself this holds the same way: an etcd restore does not touch the META partitions of its control planes.
+The record needs no new infrastructure, credential or RBAC: META is written over the Talos API with the `os:admin` credential the controller already holds.
+An approval without an ID keeps working for the first run of a digest, so existing manifests need no change.
+A resume continues the same run under its claim, without a new approval.
+
+The residual risks:
+
+- A restore to a snapshot taken after the claim brings back the claim, so that run continues under its approval.
+  Only nodes that still differ are touched; a node the run finished is in sync and takes no part.
+- The use is lost when every node that records it is reset with its META partition wiped, reinstalled, or replaced, or does not answer while the controller looks.
+  After a rebuild of a cluster from scratch, remove the approvals from Git before the controller reconciles it.
+- Anyone with `os:admin` can delete the key, and could reboot the nodes directly as well.
+- Only the newest eight records stay, so an approval of a digest last used nine approvals ago is not recognised as used.
+- On Talos in Docker there is no META partition, so a rollout there cannot use an approval; the end-to-end tests stop short of that path on Docker anyway.
+
+Alternatives not taken:
+an approval that names the rollout's start or the status generation, which a restored status carries too;
+a record in the target cluster's Kubernetes API, which on the self-managed Management Cluster is the restored etcd;
+a write-back to Git, which needs a write credential and a pipeline;
+and an expiry time on the approval, which narrows the window but does not close it.
+
+## 33. Action results stop or fail a node at once where the evidence allows
+
+**Context.**
+[plan.md][plan] section 17 recorded that a failed apply or stage action failed the node only at the health or reboot timeout.
+Entries 12 and 15 had since fed most results into `Decide` through `status.nodes[].lastAction`: a rejection is `rejected`, any other error is retried up to three times, 15 seconds apart.
+Two gaps remained.
+A failure on the last attempt waited one more retry delay before the node failed.
+A reboot whose call failed on both attempts, such as a failed etcd leadership forfeit, waited for the reboot timeout, 20 minutes by default, although the node showed after two minutes that it had not rebooted.
+And a rejected dry run, latched as entry 12 describes, reported the reason `ConfigRejected` from the second decision on.
+
+**Decision.**
+The results feed `Decide` like this:
+
+| Action | The node refuses it | Another error |
+| :--- | :--- | :--- |
+| Dry run | The node pauses with `DryRunRejected`, latched. | Retried up to three times, 15 seconds apart, then `Failed`. |
+| Try, commit, staged apply | The node pauses with `ConfigRejected`, latched. | Retried the same way, while the observation shows the action has not taken effect. |
+| Talos upgrade | An installer that exits non-zero fails the node at once, entry 23. | A broken stream is retried the same way. |
+| Reboot | Talos has no refusal of its own here. | Re-issued once through the drain and its gates, entry 12. |
+
+A failure on the last attempt fails the node at once, without the retry delay.
+A reboot that failed on its last attempt fails the node as soon as the evidence a re-issue needs is there: Talos never acknowledged it, the node still runs the boot recorded before it and is healthy, and two minutes have passed.
+A reboot whose error was never recorded still waits for the reboot timeout, since nothing says it did not land.
+The latched pause of a rejected dry run keeps the reason `DryRunRejected`.
+
+A rejection stops the node at once as a pause, not as `Failed`, because nothing changed on the node and the revision is what is wrong, so a newer revision may replace the rollout, entry 34.
+Drain steps, cordons and uncordons are Kubernetes API calls, not node verdicts; they are retried every reconcile, and the drain timeout bounds them.
+
+**Consequences.**
+A node whose reboot fails twice fails in about two minutes instead of twenty.
+The upgrade stream keeps the rules of entry 23: the installer's own failure is final, a broken stream is not.
+Nothing that changes a node is issued more often than before.
+
+## 34. A newer revision replaces a rollout paused by its own configuration
+
+**Context.**
+A rollout is pinned to its revision, and a newer revision waits until it ends, section 7 of [architecture.md][architecture].
+Entry 22 recorded that a rollout paused with `KubernetesDowngrade` after an outside Kubernetes upgrade cannot take the revision that fixes Git, and entry 25 the same for `InstallerNotPinned`.
+A rollout paused by a dry run the node rejected is in the same position: the fix is a new revision, and the new revision waits for the rollout it fixes.
+The only way out was a resume, which retries the same bytes.
+
+**Decision.**
+While a rollout is paused, the controller loads the source's newer revision, if there is one, resolves it and passes its revision and digest to `Decide`.
+A newer revision that cannot be fetched, loaded or resolved is left waiting; it never stops the paused rollout's reconcile.
+
+`Decide` replaces the paused rollout with a newer revision of another digest when both hold:
+
+- The pause is one the revision causes: `DryRunRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `InstallerNotPinned` or `IntermediateConfigFailed`.
+  Each is raised in `Preflight`, before anything but a dry run or an installer pull reaches the node.
+- No node is in the middle of a change.
+  A node is, when its phase is past `Preflight` and short of a committed state, or it has a try in flight, a boot ID or reboot count recorded, a cordon the controller set, a Talos upgrade installed, or a last action other than a dry run.
+  `Pending`, `Preflight`, `AwaitingApproval`, `Paused`, `InSync`, `Completed`, `AwaitingNode`, `Held` and `Maintenance` qualify when none of those holds.
+
+The replacement ends the rollout without completing it: `status.rollout` is cleared, the snapshot is unpinned, a lease the set holds is released, and paused nodes go back to `Pending`.
+The event and the `Ready` condition have the reason `RolloutReplaced`.
+The next reconcile starts a rollout of the newer revision from the source, like any other.
+`lastAppliedRevision` does not move.
+
+Pauses that do not qualify are those the cluster or the node causes and a person has to look at: `RebootDisabled`, `ControllerNode`, `SingleControlPlane`, `EtcdQuorum`, `InstallerPullFailed`, `ConfigRejected` from a try, commit or stage, `ApprovalRecordUnavailable`, and every `Failed` node.
+`RebootDisabled` is left out because a node can pause with it in `Draining`, after a drain the status does not otherwise show when an operator had cordoned the node first.
+
+**Consequences.**
+The fix for a configuration the controller refuses is a new revision, as for any other change.
+A rollout with a node mid-change still finishes or is resumed before a newer revision starts, and its message names the node and why.
+A paused rollout costs one fetch and one resolution of the newer revision per reconcile.
+A rollout waiting in `AwaitingApproval` is not replaced; a newer revision there still waits.
+
+[architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md
 [skew]: https://kubernetes.io/releases/version-skew-policy/

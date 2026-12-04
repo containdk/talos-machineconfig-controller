@@ -90,6 +90,13 @@ type Client interface {
 	// and this call asks without credentials. It sends nothing but the read
 	// of the machine status. An error means the question went unanswered.
 	MaintenanceMode(ctx context.Context, node string) (bool, error)
+	// MetaValue reads one key of the node's META partition, which keeps its
+	// values across reboots, upgrades and restores of any Kubernetes cluster.
+	// It reports false for a key that holds no value.
+	MetaValue(ctx context.Context, node string, key uint8) (string, bool, error)
+	// WriteMeta writes one key of the node's META partition. Talos refuses
+	// the keys it reserves for itself.
+	WriteMeta(ctx context.Context, node string, key uint8, value []byte) error
 	Close() error
 }
 

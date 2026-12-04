@@ -209,6 +209,9 @@ type desiredState struct {
 	Repin bool
 	// Waiting names a newer source revision held back by the active rollout.
 	Waiting string
+	// Newer is the revision and digest of Waiting, set only while the
+	// rollout is paused, for Decide to replace it with.
+	Newer rollout.Desired
 }
 
 // Reconcile observes one MachineConfigSet, asks rollout.Decide what to do,
@@ -315,11 +318,13 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Policy:          set.Spec.Rollout,
 		Budget:          budget,
 		Mode:            set.Spec.Mode,
-		ApprovedDigest:  approved,
+		ApprovedDigest:  approved.Digest,
+		ApprovalID:      approved.ID,
 		ResumeRequested: resume != "" && resume != set.Status.LastHandledResume,
 		Held:            heldNodes(set),
 		Status:          withoutOwnConditions(set.Status),
 		Desired:         ds.Desired,
+		Newer:           ds.Newer,
 		Nodes:           obs.Nodes,
 		Cluster:         obs.Cluster,
 	})
@@ -356,7 +361,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 	}
 
 	if breakGlass {
-		r.event(set, true, reasonBreakGlassApproval, "break-glass approval used for digest "+approved)
+		r.event(set, true, reasonBreakGlassApproval, "break-glass approval used for digest "+approved.Digest+approvalIDText(approved.ID))
 	}
 	for _, e := range decision.Events {
 		r.event(set, e.Warning, e.Reason, e.Message)
@@ -415,6 +420,9 @@ func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1al
 			ds.Revision, ds.Nodes, ds.FromSnapshot = snap.Revision, snap.Nodes, true
 			if rev := r.sourceRevision(ctx, set); rev != "" && rev != snap.Revision {
 				ds.Waiting = rev
+				if ro.Phase == v1alpha1.RolloutPaused {
+					ds.Newer = r.newerDesired(ctx, set, secrets)
+				}
 			}
 			return r.resolve(ds, secrets)
 		case !errors.Is(err, source.ErrSnapshotNotFound):
@@ -448,6 +456,30 @@ func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1al
 	}
 	ds.Revision, ds.Nodes, ds.Repin = art.Revision, nodes, active
 	return r.resolve(ds, secrets)
+}
+
+// newerDesired loads the source's revision while a paused rollout is pinned
+// to an older one, so Decide can replace the rollout with it. A revision
+// that cannot be loaded or resolved is left waiting: it must never stop the
+// pinned rollout's reconcile.
+func (r *MachineConfigSetReconciler) newerDesired(ctx context.Context, set *v1alpha1.MachineConfigSet, secrets machineconfig.Secrets) rollout.Desired {
+	log := ctrl.LoggerFrom(ctx)
+	art, err := r.Fetcher.Fetch(ctx, set.Spec.SourceRef, set.Namespace, set.Spec.Path)
+	if err != nil {
+		log.Info("the newer revision cannot replace the paused rollout", "reason", err.Error())
+		return rollout.Desired{}
+	}
+	nodes, err := r.LoadDir(art.FS, ".")
+	if err != nil {
+		log.Info("the newer revision cannot replace the paused rollout", "revision", art.Revision, "reason", err.Error())
+		return rollout.Desired{}
+	}
+	newer, err := r.resolve(&desiredState{Revision: art.Revision, Nodes: nodes}, secrets)
+	if err != nil {
+		log.Info("the newer revision cannot replace the paused rollout", "revision", art.Revision, "reason", err.Error())
+		return rollout.Desired{}
+	}
+	return rollout.Desired{Revision: newer.Desired.Revision, Digest: newer.Desired.Digest}
 }
 
 // resolve resolves every node's configuration and computes the digests.
@@ -557,17 +589,21 @@ func (r *MachineConfigSetReconciler) sourceRevision(ctx context.Context, set *v1
 	return ""
 }
 
-// approval returns the approval in effect and whether it came from the break-glass annotation.
-func approval(set *v1alpha1.MachineConfigSet, current string) (string, bool) {
-	approved := ""
+// approval returns the approval in effect and whether it came from the
+// break-glass annotation. The annotation wins only when it names the current
+// digest and differs from the spec, so it can give a run a new ID without
+// waiting for a merge.
+func approval(set *v1alpha1.MachineConfigSet, current string) (v1alpha1.RebootApproval, bool) {
+	var spec v1alpha1.RebootApproval
 	if a := set.Spec.Rollout.ApprovedReboot; a != nil {
-		approved = a.Digest
+		spec = *a
 	}
-	ann := set.Annotations[v1alpha1.AnnotationApproveReboot]
-	if ann == "" || approved == current || ann == approved {
-		return approved, false
+	digest, id, _ := strings.Cut(set.Annotations[v1alpha1.AnnotationApproveReboot], "/")
+	ann := v1alpha1.RebootApproval{Digest: strings.TrimSpace(digest), ID: strings.TrimSpace(id)}
+	if ann.Digest != current || ann == spec || (ann.ID != "" && !idPattern.MatchString(ann.ID)) {
+		return spec, false
 	}
-	return ann, ann == current
+	return ann, true
 }
 
 // heldNodes maps each node held out of rollouts to where the hold was set.

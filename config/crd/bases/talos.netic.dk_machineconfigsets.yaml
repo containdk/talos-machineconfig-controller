@@ -109,6 +109,13 @@ spec:
                           ApprovalRequired condition.
                         pattern: ^sha256:[a-f0-9]{64}$
                         type: string
+                      id:
+                        description: |-
+                          ID tells one approval of a digest from another. An approval applies to
+                          one run of its rollout: once a run has used it, a later run of the same
+                          digest, such as one started by drift, needs an approval with a new ID.
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
+                        type: string
                     required:
                     - digest
                     type: object
@@ -575,6 +582,29 @@ spec:
                   RolloutStatus describes the active or last rollout. A rollout is pinned to one
                   source revision and one digest, and a newer revision waits until it ends.
                 properties:
+                  approval:
+                    description: Approval is the approval this run uses, once it has
+                      used one.
+                    properties:
+                      claimedAt:
+                        description: ClaimedAt is when the run first used the approval.
+                        format: date-time
+                        type: string
+                      digest:
+                        description: Digest of the approval.
+                        type: string
+                      id:
+                        description: ID of the approval, empty for an approval without
+                          one.
+                        type: string
+                      run:
+                        description: Run identifies this use of the approval.
+                        type: string
+                    required:
+                    - claimedAt
+                    - digest
+                    - run
+                    type: object
                   completedAt:
                     format: date-time
                     type: string

@@ -331,7 +331,7 @@ func (d *decider) kubernetesPreflight(n *v1alpha1.NodeStatus, obs Observation, k
 	if done := d.dryRun(n); !done {
 		return false
 	}
-	if d.in.ApprovedDigest != d.st.Rollout.Digest {
+	if !d.approved() {
 		return d.awaitApproval(n)
 	}
 	if msg := d.commonGates(n, obs, false); msg != "" {
@@ -342,6 +342,9 @@ func (d *decider) kubernetesPreflight(n *v1alpha1.NodeStatus, obs Observation, k
 		// of the cluster must not overlap with.
 		d.action(ActionAcquireLease, "")
 		return d.waitPreflight(n, "waiting for the cluster's disruption lease")
+	}
+	if g := d.claimApproval(obs); g.kind == gatePause {
+		return d.pause(n, g.reason, g.msg)
 	}
 	return d.toApplying(n)
 }

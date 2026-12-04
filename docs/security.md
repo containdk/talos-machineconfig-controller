@@ -44,6 +44,7 @@ The management cluster's own Secret holds the PKI of the cluster it sits on, so 
 | Read machine status, boot ID, service health, etcd members | `os:reader` |
 | Dry run, try, or apply configuration in `no-reboot` or `staged` mode | `os:admin` |
 | Reboot | `os:admin` |
+| Read and write the META key `0x0e`, which records approval uses, decision 32 | `os:admin` |
 | Ask whether a node is in maintenance mode | None: maintenance mode allows unauthenticated reads |
 
 Talos marks the `MachineConfig` resource type as sensitive, so reading it needs `os:admin`, as `internal/app/resources/access.go` in Talos v1.14.1 shows.
