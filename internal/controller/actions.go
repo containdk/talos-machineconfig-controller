@@ -11,6 +11,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/imageref"
 	"github.com/containdk/talos-machineconfig-controller/internal/rollout"
 	"github.com/containdk/talos-machineconfig-controller/internal/source"
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
@@ -144,8 +145,8 @@ const (
 	upgradeTimeout = 15 * time.Minute
 )
 
-// installer returns the node's installer image from its desired configuration,
-// and the address to reach the node at.
+// installer returns the reference to pull and install the node's installer
+// by, repository@digest, and the address to reach the node at.
 func (a *actionRun) installer(node string) (string, string, error) {
 	cfg, addr, err := a.target(node)
 	if err != nil {
@@ -158,7 +159,22 @@ func (a *actionRun) installer(node string) (string, string, error) {
 	if image == "" {
 		return "", "", fmt.Errorf("the configuration of node %s names no versioned installer image", node)
 	}
-	return image, addr, nil
+	ref, err := installerRef(image)
+	if err != nil {
+		return "", "", fmt.Errorf("node %s: %w", node, err)
+	}
+	return ref, addr, nil
+}
+
+// installerRef returns the reference Talos pulls and installs an installer
+// image by. Decide already refuses an installer without a digest; this keeps
+// a tag, which a registry can move, from reaching a node all the same.
+func installerRef(image string) (string, error) {
+	ref := imageref.Parse(image).Pinned()
+	if ref == "" {
+		return "", fmt.Errorf("the installer %s names no digest", image)
+	}
+	return ref, nil
 }
 
 // pullInstaller pulls the node's installer ahead of the rollout's first

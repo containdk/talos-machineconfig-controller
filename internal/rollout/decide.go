@@ -75,6 +75,15 @@ const (
 	// ReasonInstallerPull means a node could not pull the installer of a
 	// Talos upgrade, so no node of the rollout is upgraded.
 	ReasonInstallerPull = "InstallerPullFailed"
+	// ReasonInstallerNotPinned means a Talos upgrade by the controller names
+	// an installer without a digest.
+	ReasonInstallerNotPinned = "InstallerNotPinned"
+	// ReasonUnsupportedVersionStep means a Talos upgrade skips a minor
+	// release, or Talos's support matrix refuses the step.
+	ReasonUnsupportedVersionStep = "UnsupportedVersionStep"
+	// ReasonUnsupportedKubernetes means a Kubernetes version the node would
+	// run is outside what its target Talos release supports.
+	ReasonUnsupportedKubernetes = "UnsupportedKubernetesVersion"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the

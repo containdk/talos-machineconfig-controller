@@ -233,6 +233,18 @@ Once approved, the node is drained, `Upgrading` installs the new version into th
 Back on the new version, it returns to `Preflight` still cordoned, and the configuration composed for that version is dry-run and applied like any other change; a change that needs a reboot reboots it a second time.
 `status.nodes[].upgrade` shows the versions, whether the installer was pulled and installed, and the last pull error.
 An older version in Git pauses the node with reason `TalosDowngrade`.
+
+Before any installer is pulled, the controller checks every node of the rollout that needs an upgrade, and pauses the rollout on the first refusal, naming the node:
+
+| Reason | Cause | Fix in Git |
+| :--- | :--- | :--- |
+| `InstallerNotPinned` | The installer reference names no digest. The message names the reference. | Render the installer as `<repository>:<tag>@<digest>`. |
+| `UnsupportedVersionStep` | The step skips a minor release, such as 1.14 to 1.16, and the message names the skipped minor; or Talos's support matrix refuses the step; or the matrix the controller is built with does not know the target release. | Upgrade through each minor release, or upgrade the controller first. |
+| `UnsupportedKubernetesVersion` | A Kubernetes version the configuration names, or one the node runs now, is outside what the target Talos release supports. The message names the Kubernetes and the Talos version. | Move Kubernetes into the range of both Talos releases first, or name a Kubernetes version the target supports. |
+
+The controller pulls and installs the installer as `<repository>@<digest>`, dropping the tag: Talos stores a pulled image under that reference and looks the install up by the exact reference it was given.
+The tag still gives the Talos version.
+
 An installer that exits non-zero, or a node that comes back on its old version, fails the node, which stays cordoned.
 The controller never upgrades the node it runs on, nor a control plane of a cluster with one or two etcd members.
 
@@ -242,6 +254,8 @@ A configuration that names a newer version waits in `Preflight` with a message t
 One that names an older version pauses the node and the rollout: `Stalled` is `True` with reason `KubernetesDowngrade`, and the message names each component, the version in Git and the version running.
 A configuration that names no image for a component, while the node's active configuration names one, pauses the same way, since applying it would replace the image `talosctl upgrade-k8s` wrote with Talos's default.
 The pause is re-evaluated on every reconcile and lifts by itself once the versions agree.
+Whatever `talosUpgrade` says, a configuration that names a Kubernetes version its own Talos release does not support, or the node's when it names none, by the support matrix the controller is built with, pauses with reason `UnsupportedKubernetesVersion` before its dry run.
+A Talos release that matrix does not know holds nothing here.
 A revision that sets the Kubernetes version in Git to the one the nodes run waits for the active rollout like any other revision; [plan.md](plan.md) section 17 lists that gap.
 
 The `try` block of a node's status records the try in flight: when it started, the boot ID it was issued on, and `commitDeadline`, the last moment the controller commits.

@@ -120,6 +120,14 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 		return d.waitPreflight(n, msg)
 	case versionDowngrade:
 		return d.pause(n, ReasonTalosDowngrade, msg)
+	case versionUpgrade:
+		if reason, why := d.upgradeRefusal(n, obs); reason != "" {
+			return d.pause(n, reason, why)
+		}
+	default:
+		if why := d.kubernetesSupport(n, obs, false); why != "" {
+			return d.pause(n, ReasonUnsupportedKubernetes, why)
+		}
 	}
 	k8sMsg, downgrade := d.kubernetesHold(n, obs)
 	if downgrade {
