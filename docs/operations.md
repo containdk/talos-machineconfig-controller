@@ -381,6 +381,8 @@ kubectl -n talos-system get events --field-selector reason=HandoverAccepted
 The record names the rollout digest, the node, the leader's identity, the `successors` that were running on other nodes, when it was recorded and its deadline.
 An identity is the pod name and a suffix unique to the process.
 While the leader steps down, the node message reads `handing the rollout over to another replica of the controller before draining the node it runs on`.
+The leader's process exits, and its container restarts in the same pod.
+Until a successor takes the leader-election Lease or the deadline passes, the restarted process logs `waiting for a successor to take over before joining the leader election` and does not campaign; its pod is not ready meanwhile.
 Once a successor verifies the handover, `acceptedBy` names it; the record is cleared when the node completes.
 The replicas announce themselves in Leases named `talos-replica-<pod>`:
 
@@ -398,6 +400,7 @@ Three outcomes need an operator:
   The leader does not hand over while another set drains or reboots a node; it continues once they finish.
 - The rollout is held with reason `HandoverUnverified`.
   The replica that took over was not one of the recorded successors, or took leadership after the deadline, so the handover may have been interrupted by an outage.
+  When no successor took over by the deadline, this is the leader's own restarted process.
   Check that no node is half drained and the cluster is healthy, then resume as in section 6.
   The node goes through its gates again and is drained by the replica now leading, unless that replica runs on it, in which case it is handed over again.
 
