@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +41,95 @@ func NewReplicaIdentity(pod string) (string, error) {
 		return "", fmt.Errorf("generating replica identity: %w", err)
 	}
 	return pod + "_" + hex.EncodeToString(b), nil
+}
+
+// ReplicaPod returns the pod part of a replica identity. Pod names cannot
+// contain an underscore, so the last one separates the random suffix.
+func ReplicaPod(identity string) string {
+	if i := strings.LastIndex(identity, "_"); i >= 0 {
+		return identity[:i]
+	}
+	return identity
+}
+
+// AwaitHandover returns once no handover recorded by an earlier process of
+// pod is open, so the process may join the leader election.
+//
+// A leader steps down by exiting, and its container restarts in the same pod
+// within a second, while the named successor may wait up to a retry period
+// to take the released lease. The restarted process has a new identity that
+// the record does not name, so had it won the election it would hold the
+// rollout. A handover is open while nobody has accepted it and its deadline
+// has not passed; it ends early once a named successor holds leaderLease.
+// After the deadline the process campaigns as before, and whichever replica
+// wins applies the handover rules unchanged.
+func AwaitHandover(ctx context.Context, r client.Reader, pod string, leaderLease client.ObjectKey,
+	poll time.Duration, opts ...client.ListOption) error {
+	log := ctrl.LoggerFrom(ctx).WithValues("pod", pod)
+	logged := false
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	for {
+		h, err := openHandover(ctx, r, pod, leaderLease, time.Now(), opts...)
+		switch {
+		case err != nil:
+			// Campaigning is what the process did before this wait existed:
+			// at worst a replica wins that the record does not name, and
+			// it holds the rollout.
+			log.Error(err, "checking for a handover by an earlier process of this pod; joining the leader election")
+			return nil
+		case h == nil:
+			return nil
+		case !logged:
+			log.Info("waiting for a successor to take over before joining the leader election",
+				"node", h.Node, "leader", h.Leader, "successors", h.Successors, "deadline", h.Deadline.Time)
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// openHandover returns an open handover recorded by an earlier process of
+// pod whose successors do not yet hold leaderLease, or nil.
+func openHandover(ctx context.Context, r client.Reader, pod string, leaderLease client.ObjectKey,
+	now time.Time, opts ...client.ListOption) (*v1alpha1.Handover, error) {
+	var sets v1alpha1.MachineConfigSetList
+	if err := r.List(ctx, &sets, opts...); err != nil {
+		return nil, fmt.Errorf("listing MachineConfigSets: %w", err)
+	}
+	var open []*v1alpha1.Handover
+	for i := range sets.Items {
+		ro := sets.Items[i].Status.Rollout
+		if ro == nil {
+			continue
+		}
+		h := ro.Handover
+		if h == nil || h.AcceptedBy != "" || h.Digest != ro.Digest || ReplicaPod(h.Leader) != pod || !now.Before(h.Deadline.Time) {
+			continue
+		}
+		open = append(open, h)
+	}
+	if len(open) == 0 {
+		return nil, nil
+	}
+	var lease coordinationv1.Lease
+	switch err := r.Get(ctx, leaderLease, &lease); {
+	case apierrors.IsNotFound(err):
+		return open[0], nil
+	case err != nil:
+		return nil, fmt.Errorf("reading the leader election lease: %w", err)
+	}
+	holder := ptr.Deref(lease.Spec.HolderIdentity, "")
+	for _, h := range open {
+		if holder == "" || !slices.Contains(h.Successors, holder) {
+			return h, nil
+		}
+	}
+	return nil, nil
 }
 
 // Replica is this controller process among the replicas of its Deployment.

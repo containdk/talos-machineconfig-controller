@@ -129,7 +129,8 @@ func run() error {
 
 	// Cancelling ctx stops the manager and releases leadership, which is how
 	// a replica hands over the node it runs on. The process then exits and
-	// is restarted as a standby with a new identity.
+	// is restarted as a standby with a new identity, which stays out of the
+	// election until a successor takes over or the handover deadline passes.
 	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
 	defer stop()
 	replica := &controller.Replica{
@@ -182,6 +183,14 @@ func run() error {
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		return err
+	}
+	if leaderElect {
+		// The wait ends by the handover deadline, three lease durations,
+		// before the liveness probe fails a third time.
+		lease := client.ObjectKey{Namespace: namespace, Name: leaderElectionID}
+		if err := controller.AwaitHandover(ctx, mgr.GetAPIReader(), podName, lease, retryPeriod); err != nil {
+			return err
+		}
 	}
 	return mgr.Start(ctx)
 }

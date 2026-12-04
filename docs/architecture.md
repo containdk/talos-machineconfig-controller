@@ -209,6 +209,7 @@ State is always re-observed from Talos and Kubernetes after a restart or a leade
 When a rollout reaches the node the leader runs on and every other reboot gate passes, the leader writes `status.rollout.handover` and gives up leadership, as decision 37 in [decisions.md][decisions] records.
 The record names the digest, the node, the leader and the replicas whose presence was live on other nodes, with a deadline of three leader-election lease durations.
 The leader's process stops and restarts as a standby.
+The restarted process stays out of the leader election until a successor the record names holds the leader-election Lease or the deadline passes, so it cannot win the released Lease first.
 The replica that takes over continues only when the record names it and it took leadership before the deadline; it then drains and reboots that node once.
 Otherwise it sets `status.rollout.hold` and waits for a resume.
 Without a replica on another node the node pauses with `ControllerNode` before its drain.

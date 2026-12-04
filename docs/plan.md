@@ -484,7 +484,7 @@ A controller restart in the fakes is a new reconciler over the same clients, so 
 | 7 | Node does not return after the reboot: the node fails, the rollout pauses, the node stays cordoned. | Yes | Yes | No |
 | 8 | Controller restart during a drain and during a reboot: no second cordon, stage or reboot. | Yes | Yes | No |
 | 9 | Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses. | Yes | Yes | QEMU, controller-node gate |
-| 19 | The leader's own node: handed over to the other replica, which reboots it once; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | No |
+| 19 | The leader's own node: handed over to the other replica, which reboots it once; the leader's restarted process waits for it; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | No |
 | 20 | The target's Kubernetes API stops answering during a drain on a cluster with three control planes: held, still held when it answers, nothing sent until a resume. The only control plane of a remote cluster reboots through its own outage and continues. | Yes | Yes | No |
 | 21 | A restart during an outage while a node reboots: the new leader holds, and touches nothing until a resume; a restart while the only control plane of a remote cluster reboots continues once it is back at its target. | Yes | Yes | No |
 | 10 | Invalid or token-incomplete configuration: stalled before any Talos call; a rollout already running finishes from its snapshot. | Dry-run rejection | Yes | No |

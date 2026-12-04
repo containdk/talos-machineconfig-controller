@@ -35,7 +35,9 @@ type replicaProcess struct {
 }
 
 // startReplica starts a manager with leader election and a reconciler over
-// the fixture's fakes, as process id on node.
+// the fixture's fakes, as process id on node. The pod is the part of id
+// before its last underscore. Like the binary, the process waits for an open
+// handover of its pod before it joins the election.
 func (f *fixture) startReplica(id, node string) *replicaProcess {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -56,7 +58,7 @@ func (f *fixture) startReplica(id, node string) *replicaProcess {
 	})
 	require.NoError(f.t, err)
 	rep := &Replica{
-		Identity: id, Pod: id, Node: node, Namespace: f.ns,
+		Identity: id, Pod: ReplicaPod(id), Node: node, Namespace: f.ns,
 		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
 		LeaseDuration: testLeaderLease, StepDown: cancel,
 	}
@@ -92,8 +94,12 @@ func (f *fixture) startReplica(id, node string) *replicaProcess {
 		}
 	}()
 	go func() {
+		defer close(p.done)
+		lease := client.ObjectKey{Namespace: f.ns, Name: "tmc-" + f.ns}
+		if p.err = AwaitHandover(ctx, mgr.GetAPIReader(), rep.Pod, lease, 200*time.Millisecond, client.InNamespace(f.ns)); p.err != nil {
+			return
+		}
 		p.err = mgr.Start(ctx)
-		close(p.done)
 	}()
 	f.t.Cleanup(func() {
 		cancel()
@@ -240,4 +246,100 @@ func TestHandoverToLateReplicaHolds(t *testing.T) {
 	f.mergePatch(`{"metadata":{"annotations":{"` + v1alpha1.AnnotationResume + `":"1"}}}`)
 	require.Eventually(t, func() bool { return completed(f.get(setName)) }, 90*time.Second, 200*time.Millisecond)
 	assert.Equal(t, 1, count(f.talos.callLog(), "Reboot "+workerAddr))
+}
+
+// handOverFromA runs a leader, pod a on the worker the rollout reboots, until
+// it has recorded a handover naming b_1, the presence of pod b on w2, and
+// stopped. The standby process b_1 is not started.
+func (f *fixture) handOverFromA(ctx context.Context) *v1alpha1.Handover {
+	f.t.Helper()
+	now := metav1.NewMicroTime(time.Now())
+	f.create(&coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "talos-replica-b",
+			Labels: map[string]string{labelReplica: "true"}, Annotations: map[string]string{annotationReplicaNode: "w2"}},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: new("b_1"), LeaseDurationSeconds: new(int32(3600)), RenewTime: &now},
+	})
+	a := f.startReplica("a_1", "w1")
+	waitElected(f.t, a)
+	f.mergePatch(`{"spec":{"mode":"Reconcile"}}`)
+	f.poke(ctx)
+	select {
+	case <-a.done:
+		require.NoError(f.t, a.err)
+	case <-time.After(60 * time.Second):
+		f.t.Fatal("the leader did not hand over")
+	}
+	h := f.get(setName).Status.Rollout.Handover
+	require.NotNil(f.t, h)
+	require.Equal(f.t, []string{"b_1"}, h.Successors)
+	return h
+}
+
+func elected(p *replicaProcess) bool {
+	select {
+	case <-p.mgr.Elected():
+		return true
+	default:
+		return false
+	}
+}
+
+// The leader's container restarts in the same pod as soon as it steps down,
+// faster than the successor retries the released lease. The restarted
+// process, with an identity the record does not name, stays out of the
+// election, so the successor takes over and reboots the node once.
+func TestRestartedLeaderLeavesItsHandoverToTheSuccessor(t *testing.T) {
+	f := newFixture(t)
+	f.needsRebootOn(1)
+	f.fastRollout()
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	h := f.handOverFromA(ctx)
+
+	restarted := f.startReplica("a_2", "w1")
+	time.Sleep(1500 * time.Millisecond)
+	require.True(t, time.Now().Before(h.Deadline.Time), "the test must start the successor before the deadline")
+	assert.False(t, elected(restarted), "the restarted process does not campaign during its own handover")
+	set := f.get(setName)
+	assert.Nil(t, set.Status.Rollout.Hold)
+	assert.Empty(t, set.Status.Rollout.Handover.AcceptedBy)
+
+	b := f.startReplica("b_1", "w2")
+	waitElected(t, b)
+	require.Eventually(t, func() bool { return completed(f.get(setName)) }, 90*time.Second, 200*time.Millisecond)
+
+	set = f.get(setName)
+	assert.Nil(t, set.Status.Rollout.Hold)
+	assert.Nil(t, set.Status.Rollout.Handover, "the record is cleared once the node is done")
+	assert.Equal(t, 1, count(f.talos.callLog(), "Reboot "+workerAddr))
+	assert.True(t, hasEvent(f.events(), "Normal "+rollout.ReasonHandoverAccepted))
+	assert.False(t, elected(restarted), "the successor keeps leadership")
+	select {
+	case <-restarted.done:
+		t.Fatalf("the restarted process stopped: %v", restarted.err)
+	default:
+	}
+}
+
+// When no successor takes over by the deadline, the restarted process joins
+// the election and holds the rollout, as any replica the record does not
+// name does.
+func TestRestartedLeaderHoldsAfterTheDeadline(t *testing.T) {
+	f := newFixture(t)
+	f.needsRebootOn(1)
+	f.fastRollout()
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	h := f.handOverFromA(ctx)
+
+	restarted := f.startReplica("a_2", "w1")
+	waitElected(t, restarted)
+	assert.False(t, time.Now().Before(h.Deadline.Time), "the restarted process campaigned before the deadline")
+	require.Eventually(t, func() bool { return stalledWith(rollout.ReasonHandoverUnverified)(f.get(setName)) },
+		30*time.Second, 200*time.Millisecond)
+	set := f.get(setName)
+	require.NotNil(t, set.Status.Rollout.Hold)
+	assert.Contains(t, set.Status.Rollout.Hold.Message, "was not running when the handover was recorded")
+	assert.Zero(t, count(f.talos.callLog(), "Reboot "+workerAddr))
+	assert.Empty(t, f.kube.callLog(), "nothing is cordoned or drained while held")
 }
