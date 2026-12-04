@@ -913,6 +913,24 @@ The Deployment's rolling update replaces one replica at a time without a surge p
 A successor that loses the race to the leader's restarted container holds the rollout rather than continuing it; the restart backoff makes that rare.
 Leader election runs with controller-runtime's default timings, now written out in the binary: a 15-second lease, a 10-second renew deadline and a 2-second retry period.
 
+**Amendment: a restarted leader waits out its own handover.**
+The consequence above, that the restart backoff makes it rare for the leader's restarted container to win the election, was wrong.
+A container that exits after its first handover restarts within a second, without backoff, and the released lease goes to whichever process asks first; the successor asks only once per retry period.
+In the first end-to-end run under QEMU the restarted process won, held the rollout with `HandoverUnverified`, and the successor never ran.
+
+Before the process joins the leader election, it lists the `MachineConfigSet`s and waits while one of them has a handover that is open and was recorded by an earlier process of its own pod.
+A handover is open while its digest is the rollout's, nobody has accepted it, and its deadline has not passed.
+The pod is the identity up to its last underscore; pod names cannot contain one.
+The wait ends early once a successor the record names holds the leader-election Lease.
+After the deadline the process campaigns as before, and whichever replica wins applies the rules above unchanged: a replica the record does not name holds the rollout.
+An error listing the sets or reading the Lease ends the wait, since campaigning at once is the earlier behaviour and its worst case is that hold.
+
+The alternatives were to step down and exit again from the reconciler of a restarted process that won, or to step down without exiting.
+The first sends the container through another restart and lets the leader's pod and the successor race again.
+The second needs a manager that can campaign again after it released the Lease, which controller-runtime does not offer.
+Waiting before the election needs no change to the rollout rules, and the restarted process compares the deadline against the clock of the node that wrote it.
+The wait lasts at most three lease durations, 45 seconds, which ends before the liveness probe fails a third time; the health endpoints are not served meanwhile.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md

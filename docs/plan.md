@@ -463,7 +463,7 @@ A controller restart in the fakes is a new reconciler over the same clients, so 
 | 7 | Node does not return after the reboot: the node fails, the rollout pauses, the node stays cordoned. | Yes | Yes | No |
 | 8 | Controller restart during a drain and during a reboot: no second cordon, stage or reboot. | Yes | Yes | No |
 | 9 | Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses. | Yes | Yes | QEMU, controller-node gate |
-| 19 | The leader's own node: handed over to the other replica, which reboots it once; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | No |
+| 19 | The leader's own node: handed over to the other replica, which reboots it once; the leader's restarted process waits for it; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | No |
 | 10 | Invalid or token-incomplete configuration: stalled before any Talos call; a rollout already running finishes from its snapshot. | Dry-run rejection | Yes | No |
 | 11 | Talos API unavailable; Kubernetes API unavailable: no write while unreachable, and without the Kubernetes API the budget blocks disruption. | Yes | Yes | No |
 | 12 | Controller restart mid-rollout: a restart before every reconcile still tries and commits once. | Yes | Yes | No |

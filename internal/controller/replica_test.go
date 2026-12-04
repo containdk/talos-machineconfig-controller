@@ -10,6 +10,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 )
@@ -21,6 +22,8 @@ func TestReplicaIdentityIsPerProcess(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, a, b)
 	assert.Contains(t, a, "pod-1_")
+	assert.Equal(t, "pod-1", ReplicaPod(a))
+	assert.Equal(t, "a", ReplicaPod("a"))
 }
 
 func TestReplicaLeadingSinceIsSetOnce(t *testing.T) {
@@ -88,4 +91,48 @@ func TestReplicaInputNamesBusySets(t *testing.T) {
 	assert.NotContains(t, in.Replica.Busy, f.ns+"/"+setName)
 	assert.Empty(t, in.Replica.Standbys)
 	assert.False(t, in.Replica.LeadingSince.IsZero())
+}
+
+func TestOpenHandover(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lease := client.ObjectKey{Namespace: "ns", Name: "leader"}
+	open := func() *v1alpha1.Handover {
+		return &v1alpha1.Handover{Digest: "d", Node: "cp1", Leader: "pod-a_1", Successors: []string{"pod-b_1"},
+			RecordedAt: metav1.NewTime(now.Add(-time.Second)), Deadline: metav1.NewTime(now.Add(time.Minute))}
+	}
+	tests := []struct {
+		name   string
+		edit   func(*v1alpha1.RolloutStatus)
+		holder string
+		want   bool
+	}{
+		{name: "open, lease released", want: true},
+		{name: "open, held by the old leader", holder: "pod-a_1", want: true},
+		{name: "open, held by a replica not named", holder: "pod-c_1", want: true},
+		{name: "a successor took over", holder: "pod-b_1"},
+		{name: "accepted", edit: func(r *v1alpha1.RolloutStatus) { r.Handover.AcceptedBy = "pod-b_1" }},
+		{name: "deadline passed", edit: func(r *v1alpha1.RolloutStatus) { r.Handover.Deadline = metav1.NewTime(now) }},
+		{name: "another pod's handover", edit: func(r *v1alpha1.RolloutStatus) { r.Handover.Leader = "pod-x_1" }},
+		{name: "another rollout's handover", edit: func(r *v1alpha1.RolloutStatus) { r.Digest = "e" }},
+		{name: "no handover", edit: func(r *v1alpha1.RolloutStatus) { r.Handover = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ro := &v1alpha1.RolloutStatus{Digest: "d", Handover: open()}
+			if tt.edit != nil {
+				tt.edit(ro)
+			}
+			set := &v1alpha1.MachineConfigSet{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s"}}
+			set.Status.Rollout = ro
+			objs := []client.Object{set}
+			if tt.holder != "" {
+				objs = append(objs, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "leader"},
+					Spec: coordinationv1.LeaseSpec{HolderIdentity: new(tt.holder)}})
+			}
+			c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(objs...).Build()
+			got, err := openHandover(context.Background(), c, "pod-a", lease, now)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got != nil)
+		})
+	}
 }
