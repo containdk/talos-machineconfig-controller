@@ -467,6 +467,7 @@ envtest: CRD validation, reconciliation, conditions, watches, lease behaviour.
 Fake Talos and Kubernetes clients: timeouts, partial failures, restarts, temporary unavailability, revision change during rollout.
 
 Disposable Talos clusters, created with `talosctl cluster create`, for integration. `make test-e2e` runs them, and `test/e2e/README.md` describes the harness. The Docker provisioner runs anywhere Docker does, but Talos in a container cannot reboot and has no boot ID, so it covers scenarios 1, 3 and 5. The QEMU provisioner needs root and adds 2, 4 on the workers and the drain blocked by a PodDisruptionBudget in 6; the control plane also runs the controller there, so it pauses on the controller-node gate instead of rebooting.
+With three control planes, QEMU runs a Talos upgrade of every node and a Kubernetes minor upgrade of a cluster the controller runs in with two replicas, and adds 9 with quorum, 19, 21 during a drain, 22 and 23.
 
 Every scenario below is covered at the cheapest layer that proves it.
 Unit means `rollout.Decide` in `internal/rollout`.
@@ -483,10 +484,12 @@ A controller restart in the fakes is a new reconciler over the same clients, so 
 | 6 | PodDisruptionBudget blocks the drain; a VM live migration exceeds the drain timeout. | Yes | Drain result fed back | QEMU, PodDisruptionBudget only |
 | 7 | Node does not return after the reboot: the node fails, the rollout pauses, the node stays cordoned. | Yes | Yes | No |
 | 8 | Controller restart during a drain and during a reboot: no second cordon, stage or reboot. | Yes | Yes | No |
-| 9 | Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses. | Yes | Yes | QEMU, controller-node gate |
-| 19 | The leader's own node: handed over to the other replica, which reboots it once; the leader's restarted process waits for it; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | No |
+| 9 | Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses. | Yes | Yes | QEMU: controller-node gate; three control planes, one at a time with quorum |
+| 19 | The leader's own node: handed over to the other replica, which reboots it once; the leader's restarted process waits for it; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | QEMU, three control planes: a handover, and an outage between handover and takeover |
 | 20 | The target's Kubernetes API stops answering during a drain on a cluster with three control planes: held, still held when it answers, nothing sent until a resume. The only control plane of a remote cluster reboots through its own outage and continues. | Yes | Yes | No |
-| 21 | A restart during an outage while a node reboots: the new leader holds, and touches nothing until a resume; a restart while the only control plane of a remote cluster reboots continues once it is back at its target. | Yes | Yes | No |
+| 21 | A restart during an outage while a node reboots: the new leader holds, and touches nothing until a resume; a restart while the only control plane of a remote cluster reboots continues once it is back at its target. | Yes | Yes | QEMU, three control planes, during a drain |
+| 22 | The upgrade window closes while a node is drained and before its install: the node returns to service unchanged, and no node is touched until the next window. | Yes | Yes | QEMU, three control planes |
+| 23 | A Kubernetes minor upgrade in steps after an approval: no kubelet, controller manager or scheduler is ever newer than an API server. | Yes | Yes | QEMU, three control planes |
 | 10 | Invalid or token-incomplete configuration: stalled before any Talos call; a rollout already running finishes from its snapshot. | Dry-run rejection | Yes | No |
 | 11 | Talos API unavailable; Kubernetes API unavailable: no write while unreachable, and without the Kubernetes API the budget blocks disruption. | Yes | Yes | No |
 | 12 | Controller restart mid-rollout: a restart before every reconcile still tries and commits once. | Yes | Yes | No |
