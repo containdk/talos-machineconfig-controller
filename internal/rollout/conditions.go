@@ -79,21 +79,30 @@ func (d *decider) setConditions() {
 		set(v1alpha1.ConditionRebootRequired, metav1.ConditionFalse, "NoRebootRequired", "")
 	}
 
+	// A Kubernetes step reboots nothing, so rebootPolicy Never does not stop it.
+	kube := active && d.kubeStep() != ""
 	switch {
-	case len(nodes) == 0:
+	case len(nodes) == 0 && !kube:
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, "NotRequired", "")
 	case r == nil || !active:
 		// A DiffOnly report: there is no rollout digest to approve yet.
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, ReasonDiffOnly,
 			"a reboot would need an approval once the set is in Reconcile mode")
-	case never:
+	case never && !kube:
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, ReasonRebootDisabled,
 			"approval has no effect while rebootPolicy is Never")
 	case d.in.ApprovedDigest != r.Digest:
+		var what []string
+		if kube {
+			what = append(what, "upgrade Kubernetes")
+		}
+		if len(nodes) > 0 && !never {
+			what = append(what, "reboot "+strings.Join(nodes, ", "))
+		}
 		// The digest comes first so truncation never cuts it: operators copy it.
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionTrue, "AwaitingApproval",
-			fmt.Sprintf("approve rollout digest %s in spec.rollout.approvedReboot.digest to reboot %s",
-				r.Digest, strings.Join(nodes, ", ")))
+			fmt.Sprintf("approve rollout digest %s in spec.rollout.approvedReboot.digest to %s",
+				r.Digest, strings.Join(what, " and ")))
 	default:
 		set(v1alpha1.ConditionApprovalRequired, metav1.ConditionFalse, "Approved",
 			fmt.Sprintf("rollout digest %s is approved", r.Digest))

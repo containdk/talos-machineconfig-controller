@@ -368,7 +368,7 @@ The controller applies both documents as ignored changes, so the installer repos
 Decision 19 orders the two: tuppr upgrades a node, then the controller applies the configuration composed for the new version.
 
 Kubernetes component upgrades stay with tuppr for now.
-Whether this controller takes them over is open in [plan.md][plan] section 17.
+Whether this controller takes them over is open in [plan.md][plan] section 17; entry 31 lets a set opt in.
 
 **Consequences.**
 A `KubernetesUpgrade` runs `talosctl upgrade-k8s`, which rewrites the kubelet and control-plane images in every node's machine configuration outside Git.
@@ -643,7 +643,60 @@ A running node is never probed, since its authenticated read succeeds; an unreac
 The check is exercised against a fake client and a TLS server in the unit tests; the end-to-end tests do not yet boot a node into maintenance mode.
 
 [architecture]: architecture.md
+
+## 31. Kubernetes upgrades in the controller, one component at a time
+
+**Context.**
+Entry 20 left Kubernetes component upgrades with tuppr, and [plan.md][plan] section 17 asked whether this controller should take them over.
+The component images are machine configuration already in Git, and `talosctl upgrade-k8s` rewrites them on the nodes outside Git, which is why entry 22 needed a hold.
+The classifier called `machine.kubelet`, `cluster.apiServer`, `cluster.controllerManager`, `cluster.scheduler` and the `Kube*Config` documents `Live`.
+A version change there reached a node through the live path whenever the controller could not see the running version, with no approval and in no particular order.
+The [version skew policy][skew] allows no kubelet, controller manager or scheduler newer than an API server it reaches, and the API server moves one minor version at a time.
+
+**Decision.**
+An image of a Kubernetes component whose tag names another version is classified `KubernetesVersion`, above `Live` and below `Reboot`.
+Every other change under those prefixes stays `Live`: it restarts the component on the version it already runs, which needs no order and no approval.
+
+`spec.rollout.kubernetesUpgrade` chooses who upgrades, `External` by default.
+`External` keeps the hold of entry 22.
+When Kubernetes reports no version for a component, the version the node's active configuration names stands in, so a version change between Git and the node waits or pauses instead of going live.
+
+Under `Controller` the rollout upgrades Kubernetes itself, in steps, recorded in `status.rollout.kubernetesStep`:
+
+1. `APIServer`: `kube-apiserver` on each control plane.
+1. `ControllerManagerScheduler`: `kube-controller-manager` and `kube-scheduler` on each control plane.
+1. `Kubelet`: the kubelet on each control plane, then on each worker.
+1. `Configuration`: the rest of the revision, through the usual live or disruptive path.
+
+A step needed by no node is skipped.
+Every node passes through every step one at a time, and a node a step changes nothing on passes at once.
+A node that needs an earlier step than the rollout is in, such as a control plane installed late, sends the rollout back to that step before anything moves past it.
+
+In a step, the controller builds each node's intermediate configuration from the node's active configuration, with the images of the step's components and of every earlier step's set to those Git names.
+It does not build it from the desired configuration with the later components held back.
+That would carry the revision's other changes into a live apply, reboot-class ones included, without their gates.
+From the active configuration the only change is images, which Talos applies live, and building it again from the tried configuration yields the same configuration, so the try, the revert check and the commit check work as they do for any live change.
+The controller observes the node against that configuration and sends only it; an action that finds the rollout in another step than the one it observed sends nothing.
+A component whose image Git names in its own document, where the node's configuration has no such document, pauses the node with `IntermediateConfigFailed` rather than add one that could conflict with the node's `v1alpha1` fields.
+
+A step is a live apply, but it upgrades Kubernetes, so it needs the rollout's approval, the same `spec.rollout.approvedReboot.digest` a reboot uses, and the cluster's disruption lease.
+`rebootPolicy: Never` does not stop it, since nothing reboots.
+`Verifying` waits until the node's API server or kubelet reports the new version, as well as the usual health gate.
+Before a step moves a controller manager, scheduler or kubelet, every control plane has to report an API server at least as new as the version it moves to.
+A downgrade still pauses with `KubernetesDowngrade`.
+A version more than one minor release ahead pauses with `KubernetesVersionSkip`.
+A rollout that would upgrade both Talos and Kubernetes pauses with `KubernetesWithTalosUpgrade` before either starts: a node waiting for its Talos upgrade would hold every node's Kubernetes step, so the two go in separate revisions.
+
+**Consequences.**
+Under `Controller` nothing rewrites the images outside Git, so entry 22's case of a pinned rollout that pauses after an outside upgrade does not arise.
+Under `External` it still does, and [plan.md][plan] section 17 keeps it open.
+`upgrade-k8s` also upgrades kube-proxy and the other bootstrap manifests and checks for removed APIs; this controller does neither.
+The controller manager and scheduler report no version, so their step is verified by the health gate and the configuration alone.
+A set that holds only some of a cluster's control planes cannot order the others.
+tuppr's `KubernetesUpgrade` and `Controller` must not be used on the same cluster; entry 19's hold still stops the rollout while one runs.
+
 [contain]: contain.md
 [plan]: plan.md
+[skew]: https://kubernetes.io/releases/version-skew-policy/
 [reboot-classification]: reboot-classification.md
 [security]: security.md

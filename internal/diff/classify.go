@@ -2,6 +2,7 @@ package diff
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -155,17 +156,41 @@ var installerImages = map[string]string{
 // machineconfig.TalosVersion reads it.
 var versionTag = regexp.MustCompile(`:v(\d+\.\d+\.\d+)`)
 
+// kubernetesImages are the paths of the Kubernetes component images, by
+// document kind. Talos 1.14 takes each from the v1alpha1 document or from the
+// component's own document, and refuses a configuration that sets both.
+var kubernetesImages = map[string][]string{
+	v1alpha1Kind: {
+		"machine.kubelet.image",
+		"cluster.apiServer.image",
+		"cluster.controllerManager.image",
+		"cluster.scheduler.image",
+	},
+	"KubeletConfig":               {"image"},
+	"KubeAPIServerConfig":         {"image"},
+	"KubeControllerManagerConfig": {"image"},
+	"KubeSchedulerConfig":         {"image"},
+}
+
 // classifyValue is classify for a path whose class depends on its values: an
-// installer image whose tag names another Talos version is Upgrade. The same
-// version with another repository or suffix stays Ignored.
+// installer image whose tag names another Talos version is Upgrade, and a
+// Kubernetes component image whose tag names another version is
+// KubernetesVersion. The same version with another repository or suffix keeps
+// the class of its prefix.
 func classifyValue(kind, path string, want, have any) Class {
 	class := classify(kind, path)
-	if installerImages[kind] != path {
-		return class
-	}
 	w, h := imageVersion(valueAt(want, path)), imageVersion(valueAt(have, path))
-	if w != "" && w != h {
-		return Upgrade
+	switch {
+	case installerImages[kind] == path:
+		if w != "" && w != h {
+			return Upgrade
+		}
+	case slices.Contains(kubernetesImages[kind], path):
+		// Dropping a version is a change too: the node then runs Talos's
+		// default image, whatever version that is.
+		if w != h {
+			return worst(class, KubernetesVersion)
+		}
 	}
 	return class
 }
@@ -196,7 +221,7 @@ func valueAt(tree any, path string) any {
 
 // worst returns the more disruptive of two classes.
 func worst(a, b Class) Class {
-	rank := map[Class]int{Ignored: 0, Live: 1, Reboot: 2, Upgrade: 3}
+	rank := map[Class]int{Ignored: 0, Live: 1, KubernetesVersion: 2, Reboot: 3, Upgrade: 4}
 	if rank[b] > rank[a] {
 		return b
 	}

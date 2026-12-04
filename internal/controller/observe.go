@@ -26,6 +26,12 @@ type observation struct {
 	Addresses map[string]string
 	// Notes are per-node observation errors for the node's status message.
 	Notes map[string]string
+	// Step is the Kubernetes upgrade step the nodes were observed in, and
+	// Targets the intermediate configuration of that step per node. While
+	// Step moves components, actions send a node its target and never the
+	// desired configuration.
+	Step    v1alpha1.KubernetesStep
+	Targets map[string][]byte
 
 	Talos talos.Client
 	// Kube is nil when the cluster's Kubernetes API client could not be built.
@@ -46,7 +52,12 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 		Nodes:     map[string]rollout.Observation{},
 		Addresses: map[string]string{},
 		Notes:     map[string]string{},
+		Targets:   map[string][]byte{},
 	}
+	if ro := set.Status.Rollout; ro != nil && ro.Phase != v1alpha1.RolloutCompleted {
+		obs.Step = ro.KubernetesStep
+	}
+	comps := rollout.StepComponents(obs.Step)
 
 	tcl, err := r.clients.talosClient(ctx, r.Talos, tcKey, creds, tc.Spec.Context)
 	if err != nil {
@@ -74,7 +85,10 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 	r.pruneDrains(setKey, set.Status.Nodes)
 
 	for _, n := range ds.Nodes {
-		o, addr, note, ok := r.observeNode(ctx, tcl, kc, n.Node, previous[n.Node.Name].Address, ds.Resolved[n.Node.Name])
+		o, addr, note, target, ok := r.observeNode(ctx, tcl, kc, n.Node, previous[n.Node.Name].Address, ds.Resolved[n.Node.Name], comps)
+		if target != nil {
+			obs.Targets[n.Node.Name] = target
+		}
 		if note != "" {
 			obs.Notes[n.Node.Name] = note
 		}
@@ -98,9 +112,12 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 }
 
 // observeNode returns the node's observation, the address that answered, a note
-// for status, and whether the node counts as observed. A node whose Talos API
-// answered with an error is left unobserved, so Decide does not act on it.
-func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.Client, kc kubernetes.Cluster, n machineconfig.Node, previousAddr string, desired []byte) (rollout.Observation, string, string, bool) {
+// for status, the intermediate configuration of the Kubernetes step that
+// moves the given components, and whether the node counts as observed. A node
+// whose Talos API answered with an error is left unobserved, so Decide does
+// not act on it. With components, the node is compared with the intermediate
+// configuration instead of the desired one.
+func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.Client, kc kubernetes.Cluster, n machineconfig.Node, previousAddr string, desired []byte, components []string) (rollout.Observation, string, string, []byte, bool) {
 	var o rollout.Observation
 	o.EtcdMember = n.Role == machineconfig.RoleControlPlane
 
@@ -123,7 +140,7 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	}
 	if errors.Is(err, talos.ErrUnreachable) {
 		r.observeKube(ctx, kc, n.Name, &o)
-		return o, "", "Talos API unreachable", true
+		return o, "", "Talos API unreachable", nil, true
 	}
 	if err != nil {
 		// A node in maintenance mode answers with a certificate the cluster's
@@ -133,48 +150,62 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 		if maint, perr := tcl.MaintenanceMode(ctx, addr); perr == nil && maint {
 			o.Maintenance = true
 			r.observeKube(ctx, kc, n.Name, &o)
-			return o, "", "Talos maintenance mode", true
+			return o, "", "Talos maintenance mode", nil, true
 		}
-		return o, addr, fmt.Sprintf("reading machine configuration: %v", err), false
+		return o, addr, fmt.Sprintf("reading machine configuration: %v", err), nil, false
 	}
 	o.TalosReachable, o.Address = true, addr
 
-	res, err := r.Compare(desired, actual)
-	if err != nil {
-		return o, addr, fmt.Sprintf("comparing machine configuration: %v", err), false
-	}
-	o.InSync = res.InSync()
-	o.NeedsReboot = res.RequiresReboot()
-	o.RebootPaths = res.RebootPaths(maxRebootPaths)
-	o.Changes, o.ChangeCount = configChanges(res)
 	// Decide needs the images talosctl upgrade-k8s wrote on the node, which a
 	// configuration without images would drop.
 	active, err := r.KubernetesVersions(actual)
 	if err != nil {
-		return o, addr, fmt.Sprintf("reading Kubernetes versions of the active machine configuration: %v", err), false
+		return o, addr, fmt.Sprintf("reading Kubernetes versions of the active machine configuration: %v", err), nil, false
 	}
 	o.ActiveKubernetes = componentVersions(active)
+
+	var notes []string
+	// Built from the active configuration, so once a step's try is active,
+	// building it again yields the same configuration.
+	target := desired
+	if len(components) > 0 {
+		if target, err = r.Intermediate(actual, desired, components); err != nil {
+			// Decide pauses the node; nothing is compared or sent.
+			o.StepError = err.Error()
+			notes = append(notes, "intermediate configuration: "+o.StepError)
+		}
+	}
+
+	persisted, err := tcl.PersistedConfig(ctx, addr)
+	if o.StepError == "" {
+		res, err := r.Compare(target, actual)
+		if err != nil {
+			return o, addr, fmt.Sprintf("comparing machine configuration: %v", err), nil, false
+		}
+		o.InSync = res.InSync()
+		o.NeedsReboot = res.RequiresReboot()
+		o.RebootPaths = res.RebootPaths(maxRebootPaths)
+		o.Changes, o.ChangeCount = configChanges(res)
+	}
 
 	// The persisted slot is what the node boots with. It differs from the
 	// active one during a try and after a staged apply, and Decide reads it to
 	// tell those apart, so a node whose slot cannot be read is not acted on.
-	persisted, err := tcl.PersistedConfig(ctx, addr)
 	switch {
 	case errors.Is(err, talos.ErrNotPersisted):
 		// An installed node has none until its first no-reboot or staged
 		// apply after boot; Decide settles what that means.
-		o.PersistedMissing = true
+		o.PersistedMissing = o.StepError == ""
 	case err != nil:
-		return o, addr, fmt.Sprintf("reading persisted machine configuration: %v", err), false
-	default:
-		pres, err := r.Compare(desired, persisted)
+		return o, addr, fmt.Sprintf("reading persisted machine configuration: %v", err), nil, false
+	case o.StepError == "":
+		pres, err := r.Compare(target, persisted)
 		if err != nil {
-			return o, addr, fmt.Sprintf("comparing persisted machine configuration: %v", err), false
+			return o, addr, fmt.Sprintf("comparing persisted machine configuration: %v", err), nil, false
 		}
 		o.PersistedInSync = pres.InSync()
 	}
 
-	var notes []string
 	if o.BootID, err = tcl.BootID(ctx, addr); err != nil {
 		notes = append(notes, fmt.Sprintf("boot ID: %v", err))
 	}
@@ -204,7 +235,10 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	if note := r.observeKube(ctx, kc, n.Name, &o); note != "" {
 		notes = append(notes, note)
 	}
-	return o, addr, strings.Join(notes, "; "), true
+	if len(components) == 0 || o.StepError != "" {
+		target = nil
+	}
+	return o, addr, strings.Join(notes, "; "), target, true
 }
 
 func (r *MachineConfigSetReconciler) observeKube(ctx context.Context, kc kubernetes.Cluster, name string, o *rollout.Observation) string {

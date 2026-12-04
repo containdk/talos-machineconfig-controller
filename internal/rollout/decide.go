@@ -55,6 +55,9 @@ const (
 	ReasonRebootReissued   = "RebootReissued"
 	ReasonApprovalRequired = "ApprovalRequired"
 	ReasonDiffOnly         = "DiffOnly"
+	// ReasonKubernetesStep marks a rollout moving to the next step of a
+	// Kubernetes upgrade.
+	ReasonKubernetesStep = "KubernetesUpgradeStep"
 )
 
 // Reasons a rollout pauses, used for both the event and the Stalled condition.
@@ -84,6 +87,16 @@ const (
 	// ReasonUnsupportedKubernetes means a Kubernetes version the node would
 	// run is outside what its target Talos release supports.
 	ReasonUnsupportedKubernetes = "UnsupportedKubernetesVersion"
+	// ReasonKubernetesVersionSkip means the configuration names a Kubernetes
+	// version more than one minor release ahead of the node, under
+	// kubernetesUpgrade Controller.
+	ReasonKubernetesVersionSkip = "KubernetesVersionSkip"
+	// ReasonKubernetesWithTalos means one rollout would upgrade both Talos
+	// and Kubernetes under kubernetesUpgrade Controller.
+	ReasonKubernetesWithTalos = "KubernetesWithTalosUpgrade"
+	// ReasonIntermediateConfig means the intermediate configuration of a
+	// Kubernetes upgrade step could not be built, or is not a live change.
+	ReasonIntermediateConfig = "IntermediateConfigFailed"
 )
 
 // Defaults match the kubebuilder defaults in api/v1alpha1. They apply when the
@@ -151,6 +164,9 @@ type decider struct {
 	unreachable []string
 	// diffOnlyNodes lists nodes that differ while the mode is DiffOnly.
 	diffOnlyNodes []string
+	// replan is a Kubernetes step a node needs before the one the rollout
+	// is in. runActive moves the rollout back to it.
+	replan v1alpha1.KubernetesStep
 }
 
 // Decide returns the next status and actions. See the package documentation.
@@ -382,6 +398,11 @@ func (d *decider) startRollout() {
 		pending++
 	}
 	d.st.Rollout = r
+	if d.kubernetesController() && !d.upgradesBoth() {
+		if s := d.firstStep(-1); s != v1alpha1.KubernetesStepConfiguration {
+			r.KubernetesStep = s
+		}
+	}
 	// Nodes start in the next decision, so no node action runs unless the pin
 	// succeeded: the controller stops at the first failing action.
 	d.action(ActionPin, "")
@@ -416,6 +437,10 @@ func (d *decider) runActive() {
 	d.refreshWaitingNodes()
 	d.refreshMaintenance()
 	d.refreshHolds()
+	if s := d.lateStep(); s != "" {
+		d.startStep(s)
+		return
+	}
 
 	for {
 		i := d.currentNode()
@@ -427,12 +452,20 @@ func (d *decider) runActive() {
 			return
 		}
 		if i < 0 {
+			if s := d.kubeStep(); s != "" {
+				d.startStep(d.firstStep(stepIndex(s)))
+				return
+			}
 			d.completeRollout()
 			return
 		}
 		n := &d.st.Nodes[i]
 		if d.advance(n) {
 			continue
+		}
+		if d.replan != "" {
+			d.startStep(d.replan)
+			return
 		}
 		r.CurrentNode = n.Name
 		switch n.Phase {
@@ -443,7 +476,11 @@ func (d *decider) runActive() {
 		default:
 			r.Phase = v1alpha1.RolloutProgressing
 		}
-		r.Message = truncate(n.Name + ": " + n.Message)
+		r.Message = n.Name + ": " + n.Message
+		if s := d.kubeStep(); s != "" {
+			r.Message = fmt.Sprintf("Kubernetes upgrade, %s step: %s", s, r.Message)
+		}
+		r.Message = truncate(r.Message)
 		return
 	}
 }
@@ -462,15 +499,26 @@ func (d *decider) currentNode() int {
 			return i
 		}
 	}
+	next := -1
 	for i := range d.st.Nodes {
-		if d.st.Nodes[i].Phase == v1alpha1.NodePending {
-			if d.cooldownLeft() > 0 {
-				return cooldownWait
-			}
-			return i
+		n := &d.st.Nodes[i]
+		if n.Phase != v1alpha1.NodePending {
+			continue
+		}
+		// The kubelet step takes the control planes first. Every other
+		// step and rollout keeps the order of orderNodes.
+		if d.kubeStep() == v1alpha1.KubernetesStepKubelet && n.Role == roleControlPlane {
+			next = i
+			break
+		}
+		if next < 0 {
+			next = i
 		}
 	}
-	return -1
+	if next >= 0 && d.cooldownLeft() > 0 {
+		return cooldownWait
+	}
+	return next
 }
 
 // cooldownLeft is how long the next node still waits after the last completion.
@@ -555,7 +603,9 @@ func (d *decider) refreshWaitingNodes() {
 		case !reachable:
 			d.setPhase(n, v1alpha1.NodeAwaitingNode)
 			d.setMessage(n, msgAwaitingNode)
-		case obs.InSync && obs.PersistedInSync:
+		case obs.InSync && obs.PersistedInSync && d.kubeStep() == "":
+			// In a Kubernetes step the observation is against the step's
+			// intermediate configuration; preflight passes the node instead.
 			d.markInSync(n)
 		default:
 			d.setPhase(n, v1alpha1.NodePending)

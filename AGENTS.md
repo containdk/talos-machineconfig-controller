@@ -21,6 +21,7 @@ No rule here depends on a file outside this repository.
 | `internal/rollout/` | `Decide`: the pure rollout state machine. |
 | `internal/diff/` | Comparison of desired and active configuration, and classification of each changed path. |
 | `internal/imageref/` | Splits a container image reference into repository, tag and digest, for the pinned Talos installer. |
+| `internal/kubeupgrade/` | The intermediate configurations of a Kubernetes upgrade step. |
 | `internal/source/` | Flux artifact fetch, verification, extraction, and the pinned snapshots. |
 | `internal/talos/` | The Talos API client behind a small interface. |
 | `internal/kubernetes/` | Target cluster access: node state, cordon, drain, CEL health checks. |
