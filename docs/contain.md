@@ -27,10 +27,11 @@ The Talos version is one input in Git, which the rendering step writes into the 
 A new version reaches one cluster at a time: the management cluster first, then each hypervisor cluster.
 Each step is a reviewed pull request, and the upgrade waits for an approval of its digest like any reboot.
 
-Contain will upgrade Kubernetes with the controller as well, once it is built.
-Until then, the Kubernetes version hold of entry 22 keeps a configuration for a new Kubernetes version from reaching a node early.
+Contain upgrades Kubernetes with the controller as well, under `spec.rollout.kubernetesUpgrade: Controller`, as entry 31 describes.
+A new Kubernetes version follows the same path as a Talos version: one input in Git, one cluster at a time, and an approval of the rollout digest before the API servers move.
 
-Earlier, Contain upgraded Talos with [tuppr][tuppr], as entry 20 describes.
+Contain runs no other upgrade tool, so it uses neither `External` policy.
+Earlier, Contain upgraded Talos with [tuppr][tuppr], as entry 20 describes; Contain no longer uses tuppr.
 
 [contract]: contract.md
 [decisions]: decisions.md
