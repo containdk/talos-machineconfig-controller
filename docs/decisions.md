@@ -695,6 +695,22 @@ The controller manager and scheduler report no version, so their step is verifie
 A set that holds only some of a cluster's control planes cannot order the others.
 tuppr's `KubernetesUpgrade` and `Controller` must not be used on the same cluster; entry 19's hold still stops the rollout while one runs.
 
+**Amendment: why the controller does not call `talosctl upgrade-k8s`.**
+The Talos API has no call that upgrades Kubernetes.
+`talosctl upgrade-k8s` is client code, `Upgrade` in `github.com/siderolabs/talos/pkg/cluster/kubernetes`, that drives ordinary Talos and Kubernetes API calls.
+It checks version compatibility and removed items, can pre-pull the new images, and for the API server, then the controller manager, then the scheduler, patches each control plane's running configuration with `ApplyConfiguration` in `NO_REBOOT` mode and waits for the static pod.
+It then updates kube-proxy and the kubelets, and syncs the bootstrap manifests with server-side apply.
+The controller orders the components the same way but does not call that code, for three reasons.
+It patches whatever configuration each node runs, so the result differs from Git, which the controller would then report as drift or revert.
+It runs as one blocking call, without the approval, gates, budget, lease, holds, pause and resume, and status that a rollout has.
+And it lives in the main `github.com/siderolabs/talos` module, a much larger dependency than `pkg/machinery`.
+What the controller adds is the intermediate configuration built from Git and the skew guard; the order is the smaller part.
+
+Three parts of `upgrade-k8s` are worth reusing rather than writing again, and [plan.md][plan] section 17 tracks them:
+the removed-items check, `NewChecks` in `github.com/siderolabs/go-kubernetes/kubernetes/upgrade`, a separate small module, which looks for API resources in use and for feature gates, admission plugins and flags that the target version removes, run in preflight before the approval;
+pulling the new images on every node before the `APIServer` step, with the `ImageService.Pull` the Talos upgrade already uses;
+and the bootstrap manifests, where Talos's `PerformManifestsSync` is one option and a GitOps tool applying them from Git is another.
+
 [contain]: contain.md
 [plan]: plan.md
 [skew]: https://kubernetes.io/releases/version-skew-policy/
