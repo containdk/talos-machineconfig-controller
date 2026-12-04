@@ -572,6 +572,8 @@ type fakeKube struct {
 	apiServerVersion string
 	calls            []string
 	newErr           error
+	// down fails every request, as an API server that does not answer.
+	down error
 }
 
 func newFakeKube() *fakeKube {
@@ -585,6 +587,13 @@ func (k *fakeKube) New(context.Context, []byte) (kubernetes.Cluster, error) {
 	return k, nil
 }
 
+// setDown takes the fake API server down with err, or brings it back with nil.
+func (k *fakeKube) setDown(err error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.down = err
+}
+
 func (k *fakeKube) callLog() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -594,6 +603,9 @@ func (k *fakeKube) callLog() []string {
 func (k *fakeKube) Node(_ context.Context, name string) (kubernetes.NodeState, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.down != nil {
+		return kubernetes.NodeState{}, k.down
+	}
 	st, ok := k.nodes[name]
 	if !ok {
 		return kubernetes.NodeState{Exists: true, Ready: true, Unschedulable: k.cordoned[name]}, nil
@@ -604,12 +616,18 @@ func (k *fakeKube) Node(_ context.Context, name string) (kubernetes.NodeState, e
 func (k *fakeKube) UnavailableNodes(context.Context) ([]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.down != nil {
+		return nil, k.down
+	}
 	return k.unavailable, nil
 }
 
 func (k *fakeKube) APIServer(_ context.Context, name string) (kubernetes.APIServerState, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.down != nil {
+		return kubernetes.APIServerState{}, k.down
+	}
 	return kubernetes.APIServerState{Ready: !k.apiServerDown[name], Version: k.apiServerVersion}, nil
 }
 
@@ -633,6 +651,9 @@ func (k *fakeKube) Uncordon(_ context.Context, name string) error {
 func (k *fakeKube) DrainStep(_ context.Context, name string) (kubernetes.DrainResult, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.down != nil {
+		return kubernetes.DrainResult{}, k.down
+	}
 	k.calls = append(k.calls, "DrainStep "+name)
 	return k.drain, nil
 }
