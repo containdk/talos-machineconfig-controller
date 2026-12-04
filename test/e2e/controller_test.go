@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neticdk/go-stdlib/assert"
-	"github.com/neticdk/go-stdlib/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -77,9 +77,9 @@ func testAdoptedInSync(t *testing.T) {
 		return allNodes(s, func(n v1alpha1.NodeStatus) bool { return n.Phase == v1alpha1.NodeInSync })
 	})
 	for _, n := range set.Status.Nodes {
-		assert.Equal(t, n.ChangeCount, int32(0), "node %s changes", n.Name)
+		assert.Equal(t, int32(0), n.ChangeCount, "node %s changes", n.Name)
 	}
-	assert.Equal(t, snapshotVersions(t), before, "MachineConfig versions")
+	assert.Equal(t, before, snapshotVersions(t), "MachineConfig versions")
 }
 
 func testDiffOnly(t *testing.T) {
@@ -91,14 +91,14 @@ func testDiffOnly(t *testing.T) {
 		return allNodes(s, func(n v1alpha1.NodeStatus) bool { return n.Phase == v1alpha1.NodeOutOfSync })
 	})
 	for _, n := range set.Status.Nodes {
-		require.Equal(t, len(n.Changes), 1, "node %s changes: %v", n.Name, n.Changes)
+		require.Equal(t, 1, len(n.Changes), "node %s changes: %v", n.Name, n.Changes)
 		assert.True(t, strings.HasPrefix(n.Changes[0].Path, "KubeNodeConfig/labels"), "node %s change path %s", n.Name, n.Changes[0].Path)
-		assert.Equal(t, n.Changes[0].Class, "Live", "node %s change class", n.Name)
+		assert.Equal(t, "Live", n.Changes[0].Class, "node %s change class", n.Name)
 		assert.False(t, n.RebootRequired, "node %s rebootRequired", n.Name)
 	}
-	assert.Equal(t, snapshotVersions(t), before, "MachineConfig versions")
+	assert.Equal(t, before, snapshotVersions(t), "MachineConfig versions")
 	for _, n := range env.nodes {
-		assert.Equal(t, nodeLabel(t, n.Name), "", "label on %s", n.Name)
+		assert.Equal(t, "", nodeLabel(t, n.Name), "label on %s", n.Name)
 	}
 }
 
@@ -110,7 +110,7 @@ func testLiveChange(t *testing.T) {
 		})
 	})
 	for _, n := range env.nodes {
-		assert.Equal(t, nodeLabel(t, n.Name), "live", "label on %s", n.Name)
+		assert.Equal(t, "live", nodeLabel(t, n.Name), "label on %s", n.Name)
 		assert.False(t, nodeUnschedulable(t, n.Name), "%s cordoned", n.Name)
 	}
 }
@@ -137,7 +137,7 @@ func testAwaitsApproval(t *testing.T) {
 	})
 	cond := apimeta.FindStatusCondition(set.Status.Conditions, v1alpha1.ConditionApprovalRequired)
 	require.NotNil(t, cond, "ApprovalRequired condition")
-	assert.Equal(t, cond.Status, "True")
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
 	assert.Contains(t, cond.Message, set.Status.Rollout.Digest)
 	assert.Contains(t, nodeStatus(set, worker.Name).RebootPaths, "machine.env")
 	if cp := nodeStatus(set, env.controlPlane().Name); cp != nil {
@@ -145,7 +145,7 @@ func testAwaitsApproval(t *testing.T) {
 	}
 
 	// Nothing is written, cordoned or rebooted without the approval.
-	assert.Equal(t, snapshotVersions(t), before, "MachineConfig versions")
+	assert.Equal(t, before, snapshotVersions(t), "MachineConfig versions")
 	for _, n := range env.nodes {
 		assert.False(t, nodeUnschedulable(t, n.Name), "%s cordoned", n.Name)
 	}
@@ -167,14 +167,14 @@ func testOtherDigestIgnored(t *testing.T) {
 		s := getSet(t)
 		n := nodeStatus(s, worker.Name)
 		require.NotNil(t, n)
-		require.Equal(t, s.Status.Rollout.Phase, v1alpha1.RolloutAwaitingApproval, "rollout phase")
-		require.Equal(t, n.Phase, v1alpha1.NodeAwaitingApproval, "worker phase")
+		require.Equal(t, v1alpha1.RolloutAwaitingApproval, s.Status.Rollout.Phase, "rollout phase")
+		require.Equal(t, v1alpha1.NodeAwaitingApproval, n.Phase, "worker phase")
 		time.Sleep(5 * time.Second)
 	}
 	cond := apimeta.FindStatusCondition(getSet(t).Status.Conditions, v1alpha1.ConditionApprovalRequired)
 	require.NotNil(t, cond, "ApprovalRequired condition")
-	assert.Equal(t, cond.Status, "True")
-	assert.Equal(t, snapshotVersions(t), before, "MachineConfig versions")
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	assert.Equal(t, before, snapshotVersions(t), "MachineConfig versions")
 	for _, n := range env.nodes {
 		assert.False(t, nodeUnschedulable(t, n.Name), "%s cordoned", n.Name)
 	}
@@ -208,7 +208,7 @@ func testApprovedReboot(t *testing.T) {
 		return n != nil && n.Phase == v1alpha1.NodeDraining &&
 			strings.Contains(n.Message, workloadNamespace+"/") && strings.Contains(n.Message, "disruption budget")
 	})
-	assert.Equal(t, bootID(t, held.Name), boots[held.Name], "%s rebooted while its drain was blocked", held.Name)
+	assert.Equal(t, boots[held.Name], bootID(t, held.Name), "%s rebooted while its drain was blocked", held.Name)
 	assert.Contains(t, nodeStatus(getSet(t), held.Name).Message, pod)
 
 	require.NoError(t, env.kube.Delete(t.Context(), &policyv1.PodDisruptionBudget{
@@ -225,7 +225,7 @@ func testApprovedReboot(t *testing.T) {
 			strings.Contains(p.Message, "disruption budget") && strings.Contains(p.Message, held.Name)
 	})
 	assert.True(t, nodeUnschedulable(t, held.Name), "%s lost the cordon an operator set", held.Name)
-	assert.Equal(t, bootID(t, plain.Name), boots[plain.Name], "%s rebooted while the budget was used", plain.Name)
+	assert.Equal(t, boots[plain.Name], bootID(t, plain.Name), "%s rebooted while the budget was used", plain.Name)
 	setUnschedulable(t, held.Name, false)
 
 	// The controller runs on the only control plane, so that node pauses on
@@ -251,7 +251,7 @@ func testApprovedReboot(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(active), "E2E_MARKER", "%s configuration", w.Name)
 	}
-	assert.Equal(t, bootID(t, cp.Name), boots[cp.Name], "control plane boot ID")
+	assert.Equal(t, boots[cp.Name], bootID(t, cp.Name), "control plane boot ID")
 	assert.Contains(t, nodeStatus(set, cp.Name).Message, "never reboots the node it runs on")
 
 	assert.False(t, nodeUnschedulable(t, plain.Name), "%s still cordoned after its reboot", plain.Name)

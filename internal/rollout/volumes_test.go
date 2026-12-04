@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neticdk/go-stdlib/assert"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestStagingWaitsForVolumesToDetach(t *testing.T) {

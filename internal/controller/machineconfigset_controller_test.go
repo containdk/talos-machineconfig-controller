@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neticdk/go-stdlib/assert"
-	"github.com/neticdk/go-stdlib/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"

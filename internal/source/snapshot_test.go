@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/neticdk/go-stdlib/assert"
-	"github.com/neticdk/go-stdlib/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -63,7 +63,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	assert.Equal(t, cm.OwnerReferences[0].Kind, "MachineConfigSet")
 	require.NotNil(t, cm.OwnerReferences[0].Controller)
 	assert.True(t, *cm.OwnerReferences[0].Controller)
-	assert.ContainsKey(t, cm.BinaryData, SnapshotKey)
+	assert.Contains(t, cm.BinaryData, SnapshotKey)
 	assert.Empty(t, cm.Data)
 
 	got, err := store.Load(ctx, "talos-system", name)

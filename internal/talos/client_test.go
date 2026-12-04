@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neticdk/go-stdlib/assert"
-	"github.com/neticdk/go-stdlib/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 

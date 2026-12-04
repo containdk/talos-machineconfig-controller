@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neticdk/go-stdlib/require"
 	"github.com/siderolabs/talos/pkg/machinery/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"github.com/siderolabs/talos/pkg/machinery/constants"
+	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 )
 
