@@ -39,6 +39,7 @@ Other fields of `status.nodes[]` worth knowing:
 - `changes` and `changeCount`: the paths that differ between Git and the node, each with its class `Live`, `Reboot` or `Ignored`, capped at 32 entries. `changeCount` is the full number. Section 2 uses them.
 - `persistedInSync`: whether the configuration the node boots with equals the desired one. Talos keeps an active and a persisted configuration; they differ during a try and after a staged apply.
 - `lastAction`: the last Talos request issued for the node in its current phase: `DryRun`, `ApplyTry`, `Commit`, `ApplyStaged` or `Reboot`, with the attempt number, when it was issued, whether Talos acknowledged it, and the error of the last attempt. It is written before the request runs, so after a controller restart it says what may have happened. A request that got no answer is issued again, at most three times, 15 seconds apart.
+- `operation`: the installer pull or install running for the node right now, `PullInstaller` or `Upgrade`, with when it started and the last progress Talos streamed, such as `pulled 120 of 310 MiB in 4 layers` or the installer's current step. It is empty when nothing runs. These calls run outside the reconcile, so the set keeps reconciling and the field refreshes every few seconds.
 - `rebootCount`: how many reboots the rollout has issued for the node. The controller issues at most two without a resume, and the second only when Talos never acknowledged the first.
 
 Between nodes the rollout waits for `spec.rollout.cooldown`, one minute by default.
@@ -199,7 +200,7 @@ A rollout that pauses for a reason its own configuration causes is replaced by a
 The reasons are `DryRunRejected`, `KubernetesDowngrade`, `TalosDowngrade`, `UnsupportedVersionStep`, `UnsupportedKubernetesVersion`, `KubernetesVersionSkip`, `KubernetesWithTalosUpgrade`, `InstallerNotPinned` and `IntermediateConfigFailed`.
 Commit the fix; the controller ends the paused rollout with the event `RolloutReplaced`, and the next reconcile starts the rollout of the new revision.
 
-A rollout with a node in the middle of a change is never replaced: a node tried, staged, drained, upgraded or rebooted, or cordoned by the controller, that is not back to a committed state.
+A rollout with a node in the middle of a change is never replaced: a node tried, staged, drained, upgraded or rebooted, or cordoned by the controller, that is not back to a committed state, or one with an installer pull or install still running, `status.nodes[].operation`.
 Its message says which node holds the newer revision back.
 Finish it with a resume, or wait for it to fail, then the newer revision follows.
 Other pauses, such as `RebootDisabled` or `EtcdQuorum`, need a person and a resume as above, and a rollout waiting for an approval is not replaced either; [decisions.md][decisions] entry 34 lists them.
@@ -275,6 +276,9 @@ The upgrade needs the same approval as a reboot: the node waits in `AwaitingAppr
 Once approved, the node is drained, `Upgrading` installs the new version into the inactive boot slot, and the node reboots into it.
 Back on the new version, it returns to `Preflight` still cordoned, and the configuration composed for that version is dry-run and applied like any other change; a change that needs a reboot reboots it a second time.
 `status.nodes[].upgrade` shows the versions, whether the installer was pulled and installed, and the last pull error.
+While a pull or an install runs, `status.nodes[].operation` shows it with its progress, and the set keeps its disruption lease however long the call takes.
+If the controller restarts or loses leadership during a pull or an install, the call stops, and the controller that takes over pulls or installs again; an install goes into the inactive boot slot, so repeating it is safe, and the node still reboots once.
+An install that Talos refuses because another is in progress on the node is waited for, not counted as a failed attempt.
 An older version in Git pauses the node with reason `TalosDowngrade`.
 
 Before any installer is pulled, the controller checks every node of the rollout that needs an upgrade, and pauses the rollout on the first refusal, naming the node:

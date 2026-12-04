@@ -44,6 +44,7 @@ Flux source-controller fetches the files through the controller's own `GitReposi
 | Cluster client | `internal/kubernetes` | Reads node state, cordons, drains through the Eviction API, uncordons, and runs CEL health checks. Uses the in-cluster client for the management cluster and the `kubeconfig-<cluster>` Secret for any other cluster. |
 | Rollout state machine | `internal/rollout` | `Decide`: from persisted status and fresh observations, returns the next status and the actions to run. |
 | Reconcilers | `internal/controller` | One for `TalosCluster` and one for `MachineConfigSet`. They observe, call `Decide`, persist, and execute. |
+| Operation runner | `internal/runner` | Runs installer pulls and installs outside the reconcile, one per set, node and action, renews the disruption lease while each runs, and queues a reconcile when one returns. It runs on the leader only. |
 
 Talos connectivity never depends on the target cluster's Kubernetes API.
 
@@ -51,13 +52,14 @@ Talos connectivity never depends on the target cluster's Kubernetes API.
 
 A `MachineConfigSet` is reconciled when its source, its `TalosCluster`, the cluster's Secrets or the set itself change, and every `spec.interval` for drift detection.
 
+1. Record the results of the set's installer pulls and installs that returned since the last reconcile.
 1. Fetch the source artifact, or load the pinned snapshot if a rollout is active.
 1. Resolve and validate each node's configuration, and compute its digest.
 1. For each node, read the active and the persisted configuration over the Talos API, compare each with the desired one, and classify the active difference.
 1. Observe the node and the cluster: Talos health, boot ID, Kubernetes readiness, the API server on a control plane, unavailable nodes, etcd members and learners, CEL checks, the disruption lease.
-1. Call `rollout.Decide` with the persisted status, the desired state and the observations.
+1. Call `rollout.Decide` with the persisted status, the desired state, the observations and the pulls and installs still running.
 1. Persist the returned status.
-1. Execute the returned actions in order. Stop at the first failure, record it on the node, and requeue.
+1. Execute the returned actions in order. Hand a pull or an install to the operation runner and go on; a later reconcile records its result. Stop at the first failure, record it on the node, and requeue.
 
 An unchanged configuration causes no Talos API write.
 
@@ -71,9 +73,14 @@ Status is persisted before any action runs.
 After a crash or a leadership change, the next reconcile re-observes the nodes and decides again from the persisted status.
 Every action is therefore written to be safe to repeat, and `Decide` never emits a reboot twice for one node in one rollout.
 
-The actions are `Pin`, `Unpin`, `AcquireLease`, `ReleaseLease`, `DryRun`, `ApplyTry`, `Commit`, `Cordon`, `DrainStep`, `ApplyStaged`, `Reboot` and `Uncordon`.
+The actions are `Pin`, `Unpin`, `AcquireLease`, `ReleaseLease`, `DryRun`, `ApplyTry`, `Commit`, `Cordon`, `DrainStep`, `ApplyStaged`, `PullInstaller`, `Upgrade`, `Reboot` and `Uncordon`.
 The Talos actions are recorded in the node's `lastAction` before they run, and acknowledged once Talos accepted them.
 `Decide` stops a node after the first transition that emits actions, so a later step never runs unless those actions succeeded.
+
+`PullInstaller` and `Upgrade` take minutes, so they run in the operation runner rather than in the reconcile, [decisions.md][decisions] entry 35.
+Each runs under the intent `Decide` persisted for it, and its result is written into status only against that intent, by the reconcile the runner queues when the call returns.
+While a call runs, `Decide` sees it in `InFlight` and neither issues it again nor times it out, and `status.nodes[].operation` shows it with the last progress Talos streamed.
+After a restart the call is gone, and `Decide` repeats it from the unacknowledged intent, which is safe for a pull and for an install into the inactive slot.
 
 ### 5.1. The two Talos slots
 
@@ -118,7 +125,7 @@ The phases of a node in a rollout:
 | `Committing` | The same bytes are applied in `no-reboot` mode, which persists them and cancels the try timer. | Both slots match. |
 | `Draining` | Cordon, then evict through the Eviction API, then wait for volumes to detach. | The drain is done and every reboot gate passes again. |
 | `Staging` | The configuration is applied in `staged` mode. | The persisted slot matches. Only then is the boot ID recorded and the reboot issued. |
-| `Upgrading` | Under `talosUpgrade: Controller` only. `ImageService.Pull` and `LifecycleService.Upgrade` install the new Talos version into the inactive boot slot, by the installer's `<repository>@<digest>`. | The installer exited zero and every reboot gate passes again. Then the boot ID is recorded and the reboot issued. A non-zero exit fails the node. |
+| `Upgrading` | Under `talosUpgrade: Controller` only. `ImageService.Pull` and `LifecycleService.Upgrade` install the new Talos version into the inactive boot slot, by the installer's `<repository>@<digest>`, in the operation runner. | The installer exited zero and every reboot gate passes again. Then the boot ID is recorded and the reboot issued. A non-zero exit fails the node. |
 | `Rebooting` | Waits for the node to come back with a new boot ID. | The boot ID changed. |
 | `Recovering` | Waits for Talos to be healthy and the kubelet Ready, running the staged configuration. After an upgrade, running the new Talos version instead. | The active slot matches and the node is healthy. After an upgrade the node goes back to `Preflight`, still cordoned, and its configuration takes the live or disruptive path. A node that booted its old version fails. |
 | `Completed` | Uncordons the node if the controller cordoned it. | The node is schedulable again. |
@@ -173,7 +180,10 @@ If the snapshot is missing while a rollout is active, the rollout stalls.
 Two kinds of Lease are in play.
 
 - Leader election. Two replicas run, and one reconciles at a time.
-- The disruption lease, one per Talos cluster, named `talos-disruption-<cluster>` in the controller's namespace. A `MachineConfigSet` must hold it for every disruptive step, from `Draining` onwards. It allows one disruptive operation per cluster at a time. Every reconcile of the holder renews it, so it expires only when the holder stops reconciling.
+- The disruption lease, one per Talos cluster, named `talos-disruption-<cluster>` in the controller's namespace. A `MachineConfigSet` must hold it for every disruptive step, from `Draining` onwards. It allows one disruptive operation per cluster at a time. Every reconcile of the holder renews it, and so does every pull or install the holder runs, every third of the lease duration, [decisions.md][decisions] entry 36. It expires only when the holder stops reconciling and runs no such call.
+
+The operation runner needs leader election like the reconcilers.
+When the manager stops, the runner cancels its calls and waits for them to return; when leadership is lost, the process exits before another replica can take the election lease.
 
 Leader election alone is not an exactly-once guarantee.
 State is always re-observed from Talos and Kubernetes after a restart or a leadership change.

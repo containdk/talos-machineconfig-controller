@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 )
@@ -57,8 +58,14 @@ func secretNames(tc *v1alpha1.TalosCluster) []string {
 	return out
 }
 
-// SetupWithManager registers the reconciler. SetupIndexes must have run.
+// SetupWithManager registers the reconciler and its operation runner.
+// SetupIndexes must have run. The runner needs leader election like the
+// reconciler, so the manager stops its operations when leadership is lost.
 func (r *MachineConfigSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.init()
+	if err := mgr.Add(r.Runner); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("machineconfigset").
 		// Approval and resume annotations do not bump the generation.
@@ -68,6 +75,7 @@ func (r *MachineConfigSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&sourcev1.GitRepository{}, handler.EnqueueRequestsFromMapFunc(r.setsForSource)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.setsForSecret)).
+		WatchesRawSource(source.Channel(r.operationDone, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 }
 

@@ -36,7 +36,7 @@ func (d *decider) replaceIfPaused() {
 		return
 	}
 	for i := range d.st.Nodes {
-		if why := midChange(&d.st.Nodes[i]); why != "" {
+		if why := d.midChange(&d.st.Nodes[i]); why != "" {
 			r.Message = truncate(fmt.Sprintf("%s; revision %s waits, since node %s %s", r.Message, newer.Revision, d.st.Nodes[i].Name, why))
 			return
 		}
@@ -62,10 +62,18 @@ func (d *decider) replaceIfPaused() {
 }
 
 // midChange returns why a node is in the middle of a change, or "": tried,
-// staged, drained, upgraded or rebooted and not back to a committed state. A
-// rollout with such a node is never replaced, since the new one would start
-// from a state no decision of it checked.
-func midChange(n *v1alpha1.NodeStatus) string {
+// staged, drained, upgraded or rebooted and not back to a committed state, or
+// with a Talos call still running for it. A rollout with such a node is never
+// replaced, since the new one would start from a state no decision of it
+// checked.
+func (d *decider) midChange(n *v1alpha1.NodeStatus) string {
+	if ops := d.in.InFlight[n.Name]; len(ops) > 0 {
+		names := make([]string, len(ops))
+		for i, op := range ops {
+			names[i] = string(op)
+		}
+		return "has " + strings.Join(names, ", ") + " in flight"
+	}
 	switch n.Phase {
 	case "", v1alpha1.NodePending, v1alpha1.NodePreflight, v1alpha1.NodeAwaitingApproval, v1alpha1.NodePaused,
 		v1alpha1.NodeInSync, v1alpha1.NodeOutOfSync, v1alpha1.NodeAwaitingNode, v1alpha1.NodeHeld, v1alpha1.NodeMaintenance,

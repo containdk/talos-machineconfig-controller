@@ -445,6 +445,19 @@ type UpgradeStatus struct {
 	Done bool `json:"done,omitempty"`
 }
 
+// OperationStatus is a long Talos call running for a node outside the
+// reconcile that started it.
+type OperationStatus struct {
+	// Type is PullInstaller or Upgrade.
+	Type string `json:"type"`
+	// StartedAt is when the running controller started the call.
+	StartedAt metav1.Time `json:"startedAt"`
+	// Progress is the last progress Talos streamed, without configuration content.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Progress string `json:"progress,omitempty"`
+}
+
 // NodeStatus is the state of one node. It never holds configuration content.
 type NodeStatus struct {
 	Name string `json:"name"`
@@ -513,6 +526,11 @@ type NodeStatus struct {
 	// Upgrade is the Talos upgrade this rollout makes on the node, if any.
 	// +optional
 	Upgrade *UpgradeStatus `json:"upgrade,omitempty"`
+
+	// Operation is the long Talos call the controller runs for this node
+	// right now, such as an installer pull or an install, if any.
+	// +optional
+	Operation *OperationStatus `json:"operation,omitempty"`
 
 	// TalosVersion the node reported, when known.
 	// +optional

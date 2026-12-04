@@ -395,12 +395,15 @@ func (c *client) PullImage(ctx context.Context, node, image string) error {
 			return err
 		}
 
-		return pullResult(stream.Recv)
+		return pullResult(stream.Recv, progressFrom(ctx))
 	})
 }
 
-// pullResult reads a pull stream until it names the pulled image.
-func pullResult(recv func() (*machineapi.ImageServicePullResponse, error)) error {
+// pullResult reads a pull stream until it names the pulled image, reporting
+// the bytes pulled so far.
+func pullResult(recv func() (*machineapi.ImageServicePullResponse, error), report ProgressFunc) error {
+	var progress pullProgress
+
 	for {
 		resp, err := recv()
 		if errors.Is(err, io.EOF) {
@@ -413,6 +416,10 @@ func pullResult(recv func() (*machineapi.ImageServicePullResponse, error)) error
 
 		if resp.GetName() != "" {
 			return nil
+		}
+
+		if pp := resp.GetPullProgress(); pp != nil {
+			report(progress.add(pp))
 		}
 	}
 }
@@ -429,7 +436,7 @@ func (c *client) Upgrade(ctx context.Context, node, image string) error {
 			return err
 		}
 
-		return upgradeResult(stream.Recv)
+		return upgradeResult(stream.Recv, progressFrom(ctx))
 	})
 }
 
@@ -438,7 +445,8 @@ func (c *client) Upgrade(ctx context.Context, node, image string) error {
 // non-zero code in the stream, not as an error, so it becomes ErrUpgradeFailed
 // here. A stream that ends without one is a transport failure: the install
 // may or may not have run, and the inactive slot is safe to install again.
-func upgradeResult(recv func() (*machineapi.LifecycleServiceUpgradeResponse, error)) error {
+// Each progress message is reported sanitized, as the error's last line is.
+func upgradeResult(recv func() (*machineapi.LifecycleServiceUpgradeResponse, error), report ProgressFunc) error {
 	var last string
 
 	for {
@@ -454,6 +462,7 @@ func upgradeResult(recv func() (*machineapi.LifecycleServiceUpgradeResponse, err
 		progress := resp.GetProgress()
 		if msg := progress.GetMessage(); msg != "" {
 			last = msg
+			report(sanitize(msg))
 		}
 
 		if _, ok := progress.GetResponse().(*machineapi.LifecycleServiceInstallProgress_ExitCode); !ok {
