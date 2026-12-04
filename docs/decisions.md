@@ -473,6 +473,42 @@ The pull and the install run inside the reconcile, for up to 10 and 15 minutes, 
 Kubernetes component upgrades, approval consumption, silences and metrics are not part of this prototype; [plan.md][plan] section 17 lists them.
 Entries 25 to 27 add the pinned installer and the support-matrix checks.
 
+## 24. The controller upgrades Talos, and External serves other upgrade tools
+
+**Status.**
+Supersedes entry 20.
+Makes the prototype of entry 23 the supported upgrade path.
+
+**Context.**
+Entry 20 left Talos upgrades to tuppr, and entry 19 made the controller hold while tuppr works.
+Coordination ran one way: tuppr holds for nothing outside itself, and can start an upgrade during a drain or a reboot by this controller.
+Entry 23 recorded a security review of tuppr: node annotations steer the installer target, hook Jobs can reach an `os:admin` Secret, the default RBAC is broad, and the licence is AGPL-3.0.
+The controller already holds `os:admin`, drains and reboots under an approved digest, waits for etcd quorum, and recovers by observing the node.
+From Talos 1.14 an upgrade is three calls on the Talos API it already uses: `ImageService.Pull`, `LifecycleService.Upgrade` and a reboot.
+The prototype of entry 23 passed its unit tests and the end-to-end tests on Talos in QEMU, where it upgraded both workers from Talos 1.14.5 to 1.14.7.
+Netic's Contain platform chose this path for its bare-metal clusters; [contain.md][contain] describes that deployment.
+
+**Decision.**
+`spec.rollout.talosUpgrade: Controller` is the supported way to upgrade Talos.
+The controller upgrades a node when the installer image in Git names a newer Talos version than the node runs, under the approval and gates of entry 23.
+One controller then owns both the configuration and the version of a node, so no two controllers act on it at once.
+
+`External` stays, for users who upgrade Talos with another tool such as tuppr.
+Under `External` the holds of entries 19 and 22 apply as before.
+`External` remains the default, so installing the controller next to an existing upgrade tool changes nothing until a set opts in.
+
+The controller will also upgrade Kubernetes.
+A Kubernetes upgrade is a change of the kubelet and control-plane images in Git.
+Today the controller applies such a change live without an approval, which is not safe for an upgrade.
+It becomes a disruptive rollout that waits for an approval, and changes one component at a time across the cluster, in the order the Kubernetes version skew policy requires: `kube-apiserver` on each control plane, then `kube-controller-manager` and `kube-scheduler`, then the kubelet on each control plane and each worker.
+Until that is built, the hold of entry 22 applies, and Kubernetes upgrades need another tool.
+
+**Consequences.**
+Talos upgrades are no longer out of scope, and [plan.md][plan] sections 9.5, 16 and 17 say so.
+The questions of how tuppr learns that the controller is disrupting a node apply only under `External`.
+The open items of entry 23 remain open: approval consumption, a check against the Talos and Kubernetes support matrix, silences and metrics.
+The project maintains the upgrade logic itself instead of relying on a community controller.
+
 ## 25. The installer is pulled and installed by digest
 
 **Context.**
@@ -530,42 +566,6 @@ The matrix is read from the machinery, not kept in this repository.
 **Consequences.**
 An upgrade that would leave a node on a Kubernetes version its new Talos release does not support stops before any node is disrupted; the operator moves Kubernetes first.
 The check applies under `External` too, which closes the support-matrix item of [plan.md][plan] section 17.
-
-## 24. The controller upgrades Talos, and External serves other upgrade tools
-
-**Status.**
-Supersedes entry 20.
-Makes the prototype of entry 23 the supported upgrade path.
-
-**Context.**
-Entry 20 left Talos upgrades to tuppr, and entry 19 made the controller hold while tuppr works.
-Coordination ran one way: tuppr holds for nothing outside itself, and can start an upgrade during a drain or a reboot by this controller.
-Entry 23 recorded a security review of tuppr: node annotations steer the installer target, hook Jobs can reach an `os:admin` Secret, the default RBAC is broad, and the licence is AGPL-3.0.
-The controller already holds `os:admin`, drains and reboots under an approved digest, waits for etcd quorum, and recovers by observing the node.
-From Talos 1.14 an upgrade is three calls on the Talos API it already uses: `ImageService.Pull`, `LifecycleService.Upgrade` and a reboot.
-The prototype of entry 23 passed its unit tests and the end-to-end tests on Talos in QEMU, where it upgraded both workers from Talos 1.14.5 to 1.14.7.
-Netic's Contain platform chose this path for its bare-metal clusters; [contain.md][contain] describes that deployment.
-
-**Decision.**
-`spec.rollout.talosUpgrade: Controller` is the supported way to upgrade Talos.
-The controller upgrades a node when the installer image in Git names a newer Talos version than the node runs, under the approval and gates of entry 23.
-One controller then owns both the configuration and the version of a node, so no two controllers act on it at once.
-
-`External` stays, for users who upgrade Talos with another tool such as tuppr.
-Under `External` the holds of entries 19 and 22 apply as before.
-`External` remains the default, so installing the controller next to an existing upgrade tool changes nothing until a set opts in.
-
-The controller will also upgrade Kubernetes.
-A Kubernetes upgrade is a change of the kubelet and control-plane images in Git.
-Today the controller applies such a change live without an approval, which is not safe for an upgrade.
-It becomes a disruptive rollout that waits for an approval, and changes one component at a time across the cluster, in the order the Kubernetes version skew policy requires: `kube-apiserver` on each control plane, then `kube-controller-manager` and `kube-scheduler`, then the kubelet on each control plane and each worker.
-Until that is built, the hold of entry 22 applies, and Kubernetes upgrades need another tool.
-
-**Consequences.**
-Talos upgrades are no longer out of scope, and [plan.md][plan] sections 9.5, 16 and 17 say so.
-The questions of how tuppr learns that the controller is disrupting a node apply only under `External`.
-The open items of entry 23 remain open: approval consumption, a check against the Talos and Kubernetes support matrix, silences and metrics.
-The project maintains the upgrade logic itself instead of relying on a community controller.
 
 [contain]: contain.md
 [plan]: plan.md
