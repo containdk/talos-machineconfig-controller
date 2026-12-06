@@ -1,0 +1,9 @@
+# Optional monitoring for clusters that run the Prometheus Operator. It is not
+# part of config/default, since it needs the operator's CRDs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: talos-system
+resources:
+  - service.yaml
+  - servicemonitor.yaml
+  - prometheusrule.yaml

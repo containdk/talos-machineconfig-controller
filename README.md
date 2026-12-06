@@ -111,7 +111,8 @@ You need a management cluster with Flux source-controller in `flux-system`, the 
 
 1. When the reported changes are the expected ones, set `spec.mode: Reconcile` in Git.
 
-[docs/operations.md][operations] covers approvals, pauses, resumes and recovery.
+[docs/operations.md][operations] covers approvals, pauses, resumes, recovery and events.
+[docs/metrics.md][metrics] lists the metrics and the example alerts.
 [docs/security.md][security] covers the credentials the controller holds.
 
 ## 6. Development
@@ -160,6 +161,7 @@ Apache License 2.0, see [LICENSE][licence].
 [e2e]: test/e2e/README.md
 [licence]: LICENSE
 [netic]: https://www.netic.dk
+[metrics]: docs/metrics.md
 [operations]: docs/operations.md
 [plan]: docs/plan.md
 [samples]: config/samples/

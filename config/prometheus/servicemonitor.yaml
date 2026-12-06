@@ -1,0 +1,14 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: talos-machineconfig-controller
+  namespace: talos-system
+  labels:
+    app.kubernetes.io/name: talos-machineconfig-controller
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: talos-machineconfig-controller
+  endpoints:
+    - port: metrics
+      interval: 30s
