@@ -987,8 +987,13 @@ func (d *decider) gates(n *v1alpha1.NodeStatus, obs Observation, handover bool) 
 		case 0:
 			return gate{kind: gateWait, msg: "waiting for etcd membership to be observed"}
 		case 1:
-			return gate{kind: gatePause, reason: ReasonSingleControlPlane,
-				msg: "single control-plane node, reboot it by hand"}
+			// The controller and the Kubernetes API it runs on would go
+			// down together. A cluster it reaches from outside only loses
+			// its API for the reboot, which kubernetesOutage expects.
+			if !d.in.Cluster.Remote {
+				return gate{kind: gatePause, reason: ReasonSingleControlPlane,
+					msg: "single control-plane node of the cluster the controller runs in, reboot it by hand"}
+			}
 		case 2:
 			return gate{kind: gatePause, reason: ReasonEtcdQuorum,
 				msg: "etcd has two members and loses quorum while one reboots, reboot it by hand"}
@@ -1057,6 +1062,12 @@ func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptiv
 		if h < m || !obs.EtcdHealthy {
 			return fmt.Sprintf("waiting for all etcd members to be healthy: %d of %d", h, m)
 		}
+		return ""
+	}
+	if m == 1 && c.Remote {
+		// The only member: the cluster has no quorum while it reboots, and
+		// the approval covers that. rebootGates refuses it unless the
+		// controller runs outside the cluster.
 		return ""
 	}
 	// Only a healthy voting member's absence costs a vote.
