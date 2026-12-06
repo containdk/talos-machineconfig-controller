@@ -349,7 +349,7 @@ A node that does not return within the timeout is re-observed, then the rollout 
 
 Control planes are rebooted last, one at a time, only while etcd has quorum with that member down. Learners do not vote and are left out of that arithmetic; a member with an etcd alarm raised counts as unhealthy; and a control plane is verified only when its own `kube-apiserver` pod serves, since node Ready only means the kubelet runs. When the cluster the controller runs on has one control-plane node, the controller always pauses before rebooting that node and reports why: the controller and the API it needs would go down together, and no self-preservation scheme can demonstrate a safe handoff there. The operator reboots that one node by hand, and the controller verifies it afterwards like any other.
 
-On a management cluster with several control planes, the controller prefers to run on a node other than the one it is about to reboot, in the way tuppr's placement policy does, and pauses if it cannot.
+The controller runs with a second replica on another node, so the node the leading replica runs on is upgraded by the other one. Before the drain of its own node, the leader records a handover in the rollout's status, naming the digest, the node, itself, the replicas running on other nodes and a deadline of three lease durations, and gives up leadership. The other replica takes over the same rollout, finds the handover, and upgrades that node a single time. It continues only when its own process was already running when the handover was recorded and it took the released lease before the deadline; otherwise it cannot tell a clean handover from one an outage interrupted, and holds the rollout for an operator. When no second replica runs on another node, the rollout pauses before the drain. Decision 37 records how.
 
 ### 9.5. Holds
 
@@ -463,6 +463,7 @@ A controller restart in the fakes is a new reconciler over the same clients, so 
 | 7 | Node does not return after the reboot: the node fails, the rollout pauses, the node stays cordoned. | Yes | Yes | No |
 | 8 | Controller restart during a drain and during a reboot: no second cordon, stage or reboot. | Yes | Yes | No |
 | 9 | Control-plane reboot with and without etcd quorum margin; a management cluster with a single control plane pauses. | Yes | Yes | QEMU, controller-node gate |
+| 19 | The leader's own node: handed over to the other replica, which reboots it once; the leader's restarted process waits for it; a replica started after the handover holds; no second replica pauses before the drain. | Yes | Two managers in envtest | No |
 | 10 | Invalid or token-incomplete configuration: stalled before any Talos call; a rollout already running finishes from its snapshot. | Dry-run rejection | Yes | No |
 | 11 | Talos API unavailable; Kubernetes API unavailable: no write while unreachable, and without the Kubernetes API the budget blocks disruption. | Yes | Yes | No |
 | 12 | Controller restart mid-rollout: a restart before every reconcile still tries and commits once. | Yes | Yes | No |

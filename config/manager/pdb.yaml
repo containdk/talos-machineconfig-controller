@@ -1,0 +1,14 @@
+# A drain evicts at most one replica at a time, so the other one is running
+# to take over.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: talos-machineconfig-controller
+  namespace: talos-system
+  labels:
+    app.kubernetes.io/name: talos-machineconfig-controller
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: talos-machineconfig-controller

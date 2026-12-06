@@ -116,6 +116,9 @@ type MachineConfigSetReconciler struct {
 	ControllerNodeName string
 	// LeaseDuration defaults to DefaultLeaseDuration.
 	LeaseDuration time.Duration
+	// Replica is this process among the controller's replicas. Nil means
+	// the controller runs alone and never hands a node over.
+	Replica *Replica
 	// Now defaults to time.Now.
 	Now func() time.Time
 	// Runner runs installer pulls and installs outside the reconcile.
@@ -355,6 +358,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		Nodes:           obs.Nodes,
 		Cluster:         obs.Cluster,
 		InFlight:        r.inFlight(set),
+		Replica:         r.replicaInput(ctx, set, obs.Cluster.ControllerNode),
 	})
 
 	actions := decision.Actions

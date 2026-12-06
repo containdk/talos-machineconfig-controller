@@ -60,7 +60,7 @@ On the management cluster the controller needs to:
 - read Flux `GitRepository` objects;
 - read the Secrets in its own namespace;
 - create, read and delete the snapshot ConfigMaps in its namespace;
-- create and update Leases for leader election and the per-cluster disruption lease;
+- create, update, list and delete Leases in its namespace for leader election, the per-cluster disruption lease, and each replica's presence lease;
 - create events;
 - for the management cluster's own nodes: read and patch Nodes, list Pods and create evictions, read PersistentVolumeClaims and list VolumeAttachments;
 - read tuppr's `TalosUpgrade` and `KubernetesUpgrade` objects, to hold a rollout while an upgrade runs. On a remote cluster the kubeconfig in its `TalosCluster` needs the same read access.
