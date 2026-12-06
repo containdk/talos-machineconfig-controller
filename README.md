@@ -69,6 +69,9 @@ Two namespaced kinds in `talos.netic.dk/v1alpha1`:
 `spec.rollout.talosUpgrade` decides who upgrades Talos when Git names another version than a node runs.
 `Controller` lets the controller upgrade the node, under the same approval and gates as a reboot.
 `External`, the default, leaves the upgrade to another tool, such as [tuppr][tuppr], and holds the node until it is done.
+`spec.rollout.kubernetesUpgrade` does the same for the Kubernetes components.
+`Controller` upgrades them from Git one component at a time, the API servers first, after the same approval.
+`External` leaves the upgrade to `talosctl upgrade-k8s` or another tool, and holds the node until it is done.
 
 [config/samples/][samples] holds a `GitRepository` and the objects for two clusters: `management.yaml` for the cluster the controller runs on, and `workload.yaml` for a remote cluster reached through a kubeconfig Secret.
 
