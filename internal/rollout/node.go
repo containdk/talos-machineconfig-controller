@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -184,7 +185,10 @@ func (d *decider) preflight(n *v1alpha1.NodeStatus) bool {
 		return false
 	}
 	if obs.NeedsReboot {
-		g := d.drainGates(n, obs)
+		g, ok := d.preflightGates(n, obs, d.t.operation(false), "the drain and reboot of "+n.Name)
+		if !ok {
+			return false
+		}
 		switch g.kind {
 		case gateOK:
 			return d.toDraining(n, obs)
@@ -501,6 +505,11 @@ func (d *decider) toDraining(n *v1alpha1.NodeStatus, obs Observation) bool {
 // reboot: an approval withdrawn or a lease lost mid-drain stops the evictions.
 func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 	obs, seen := d.in.Nodes[n.Name]
+	if !installStarted(n, obs, seen && obs.TalosReachable) {
+		if why := d.windowCutoff(n); why != "" {
+			return d.returnToService(n, why)
+		}
+	}
 	timedOut := d.since(n.PhaseStartTime) >= d.t.drainTimeout
 	hold := func(msg string) bool {
 		if timedOut {
@@ -952,15 +961,34 @@ type gate struct {
 }
 
 // rebootGates decides whether a node already in its drain may go on to be
-// drained and rebooted.
+// staged, upgraded or rebooted.
 func (d *decider) rebootGates(n *v1alpha1.NodeStatus, obs Observation) gate {
-	return d.gates(n, obs, false)
+	g := d.gates(n, obs, false)
+	if g.kind == gateOK {
+		g = d.claimApproval(obs)
+	}
+	return g
 }
 
-// drainGates decides whether a node in Preflight may be drained. For the node
-// the controller runs on it can also answer gateHandover.
-func (d *decider) drainGates(n *v1alpha1.NodeStatus, obs Observation) gate {
-	return d.gates(n, obs, true)
+// preflightGates decides whether a node in Preflight may be drained: the
+// reboot gates, then the upgrade window, then the approval claim. The gates
+// that need a person come before the window, so the operator learns of them
+// while it is still closed. The window comes before the claim and before the
+// handover of the controller's own node, so neither happens for an operation
+// that cannot start yet. It reports false when the window holds the node,
+// which windowGate has already recorded.
+func (d *decider) preflightGates(n *v1alpha1.NodeStatus, obs Observation, need time.Duration, what string) (gate, bool) {
+	g := d.gates(n, obs, true)
+	if g.kind == gatePause || g.kind == gateApproval {
+		return g, true
+	}
+	if d.windowGate(n, obs, need, what) {
+		return g, false
+	}
+	if g.kind == gateOK {
+		g = d.claimApproval(obs)
+	}
+	return g, true
 }
 
 // gates are the reboot gates. Gates that need a person come first, so the
@@ -1008,7 +1036,7 @@ func (d *decider) gates(n *v1alpha1.NodeStatus, obs Observation, handover bool) 
 	if g, ok := d.handoverGate(n); ok {
 		return g
 	}
-	return d.claimApproval(obs)
+	return gate{kind: gateOK}
 }
 
 // commonGates are the preflight checks of every path. It returns why the node

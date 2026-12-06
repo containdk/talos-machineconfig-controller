@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/internal/window"
 )
 
 // DesiredNode is one node of the desired state.
@@ -200,6 +201,14 @@ type Input struct {
 	// Held maps each node an operator holds out of rollouts to where the
 	// hold was set, for the node's message.
 	Held map[string]string
+
+	// Window is spec.rollout.window, compiled by the controller, which loads
+	// its time zone. Nil means no window: disruptive operations start at
+	// any time.
+	Window *window.Schedule
+	// WindowError says why spec.rollout.window could not be compiled. No
+	// disruptive operation starts while it is set.
+	WindowError string
 
 	// Status is the persisted status of the MachineConfigSet.
 	Status v1alpha1.MachineConfigSetStatus

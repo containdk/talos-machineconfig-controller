@@ -21,7 +21,10 @@ func (d *decider) upgradePreflight(n *v1alpha1.NodeStatus, obs Observation) bool
 	if done := d.pullInstallers(n); !done {
 		return false
 	}
-	g := d.drainGates(n, obs)
+	g, ok := d.preflightGates(n, obs, d.t.operation(true), "the drain and Talos upgrade of "+n.Name)
+	if !ok {
+		return false
+	}
 	switch g.kind {
 	case gateOK:
 		return d.toDraining(n, obs)

@@ -33,6 +33,7 @@ import (
 	"github.com/containdk/talos-machineconfig-controller/internal/runner"
 	"github.com/containdk/talos-machineconfig-controller/internal/source"
 	"github.com/containdk/talos-machineconfig-controller/internal/talos"
+	"github.com/containdk/talos-machineconfig-controller/internal/window"
 	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
 )
 
@@ -348,6 +349,15 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		prevSnapshot = set.Status.Rollout.SnapshotName
 	}
 
+	// An invalid window is passed on rather than ending the reconcile: drift
+	// is still reported and live changes still apply, but no disruptive
+	// operation starts.
+	sched, werr := window.Compile(set.Spec.Rollout.Window)
+	windowErr := ""
+	if werr != nil {
+		windowErr = werr.Error()
+	}
+
 	decision := r.Decide(rollout.Input{
 		Now:             r.Now(),
 		Policy:          set.Spec.Rollout,
@@ -357,6 +367,8 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		ApprovalID:      approved.ID,
 		ResumeRequested: resume != "" && resume != set.Status.LastHandledResume,
 		Held:            heldNodes(set),
+		Window:          sched,
+		WindowError:     windowErr,
 		Status:          withoutOwnConditions(set.Status),
 		Desired:         ds.Desired,
 		Newer:           ds.Newer,

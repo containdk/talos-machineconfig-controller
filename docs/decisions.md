@@ -989,6 +989,78 @@ A short blip of the API during a drain no longer needs an operator; a longer one
 The grace period is a constant; a site whose API endpoint takes longer to fail over gets holds it does not need, and a configurable period is a later change.
 An outage of the management cluster's own API cannot be recorded by the controller; decision 38 covers it.
 
+## 40. Disruptive node operations start only inside the upgrade window
+
+**Context.**
+An approval says that a rollout may disrupt the cluster, not when.
+Operators of a cluster that serves workloads need disruption at agreed times, and the approval may be merged hours before such a time.
+tuppr has maintenance windows for its upgrades, entry 20.
+
+**Decision.**
+`spec.rollout.window` is the upgrade window, in the `MachineConfigSet` manifest, so it is read from Git and reviewed like the approval.
+It holds weekly recurring windows, each a set of days, a wall-clock start as `HH:MM` and a duration, read in one IANA time zone, UTC by default; absolute ranges with a start and an end; or both.
+The window is open while any entry is open, and entries that overlap or touch count as one.
+There is no cron expression: a weekly table and fixed ranges cover agreed change slots and one-off changes, need no parser, and validate with schema rules alone.
+
+The rules of the clock:
+
+- A recurring window belongs to the day it opens, in its time zone, so one that crosses midnight is written once.
+- Its duration is elapsed time, at most seven days, so a window across a clock change is as long as written and ends at a different wall-clock time.
+- A start the clocks skip forward over is read with the offset before the change, so `02:30` on a day that skips from 02:00 to 03:00 starts at `03:30`. A start that occurs twice, when clocks go back, is its first occurrence. `time.Date` leaves both choices open, so the controller makes them itself.
+- The controller looks 14 days ahead for recurring windows; ranges are taken as they are.
+- The time zone database is embedded in the binary, so a zone name does not depend on the image.
+- Loading the time zone happens in the reconciler, and `Decide` gets the compiled window; it stays pure.
+
+The window limits the start of a node operation that disrupts the cluster:
+
+| Operation | Needs the window open for |
+| :--- | :--- |
+| Drain, stage, reboot, recovery and verification | `drain.timeout` + `rebootTimeout` + three times `healthChecks.timeout` |
+| Drain, Talos install, reboot and recovery | `drain.timeout` + twice `rebootTimeout` + `healthChecks.timeout` |
+| One Kubernetes upgrade step on a node, entry 31 | the try timeout, which bounds the try, the verification and the commit |
+
+These are the timeouts the controller enforces on each phase, so an operation that started inside the window either finishes inside it or fails there.
+The check runs in `Preflight` after the dry run, the installer pull, the approval and the pauses that need a person, so all of those show before the window opens, and before the disruption lease is taken, so a node that waits holds nothing.
+It also runs before the approval is claimed for the run, entry 32, and before the leader hands the node it runs on over, entry 37: a run is named when its first step starts, and no process gives up leadership only to wait for the window.
+A node that waits stays in `Preflight` with a message that names when it can start, and is decided again at that time or within five minutes.
+No window ahead long enough pauses the node with `UpgradeWindowTooShort`, and a window the controller cannot read pauses it with `InvalidUpgradeWindow`; both lift once the window is fixed.
+`status.window` reports whether the window is open, when it closes, when it next opens, and why it cannot be read.
+
+Live changes are not limited.
+A try reverts on its own, drains nothing and restarts at most a service, it is health-gated like every change, and limiting it would also hold back the correction of drift.
+A Kubernetes step is a live apply too, but it upgrades a component that every client of the cluster depends on, under the rollout's approval, so it is limited like a reboot.
+
+No window means always open, as before.
+
+**Consequences.**
+With the default timeouts, a drain and reboot needs 80 minutes of window, so a node starts no later than 80 minutes before the window closes; shorter timeouts let more nodes start in one window.
+A rollout across several windows keeps its snapshot and its approval, and continues where it stopped.
+The window is not part of the rollout digest, so a change to it needs no new approval.
+
+## 41. At the window's cutoff a drained node returns to service unless its next boot has changed
+
+**Context.**
+The check of entry 40 runs before the drain, but a drain can outlast its estimate while it waits for a gate, or the window can be changed while a node drains.
+Once the drain is over, the next step changes what the node boots: the stage persists the new configuration, and the install writes the new Talos release to the inactive boot slot.
+
+**Decision.**
+In `Draining`, before the stage or the install, the controller checks that the window stays open for the rest of the operation: `rebootTimeout` + three times `healthChecks.timeout` for a reboot, twice `rebootTimeout` + `healthChecks.timeout` for a Talos upgrade.
+When it does not, the drain stops, the node goes back to `Preflight`, and the controller uncordons it if it cordoned it, with the event `UpgradeWindowClosed`.
+Nothing on the node changed, so it serves again, and it waits for the next window like any other node; its uncordon is retried while it waits, and its dry run is repeated before it drains again.
+
+A node whose next boot has changed finishes: one whose stage landed, as the persisted configuration shows, one whose install was acknowledged, or one whose reboot was issued in this pass.
+It goes on to its reboot, recovery and verification whatever the time, and is uncordoned on completion as before.
+A drain repeated because the node was uncordoned after its stage is therefore not stopped.
+Leaving such a node cordoned, or uncordoned with a staged configuration that the next unplanned reboot would apply, is worse than finishing late.
+
+A node that fails, or does not come back, stays `Failed` and cordoned for an operator, whether the window is open or not.
+A resume returns it to `Pending`, from where it waits for the window.
+
+**Consequences.**
+A window never closes on a node in the middle of a change it can still undo; one past the point of no return finishes outside the window.
+A late finish is bounded by the timeouts, the same sum entry 40 uses.
+A drain that the window stopped is repeated in full in the next window, so pods may move twice.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [plan]: plan.md
