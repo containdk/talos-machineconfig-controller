@@ -45,6 +45,9 @@ machine:
 // TestController runs the scenarios in order; each starts from the state the
 // previous one left.
 func TestController(t *testing.T) {
+	if env.controlPlanes != 1 {
+		t.Skipf("the scenarios expect the controller on the only control plane; E2E_CONTROL_PLANES is %d", env.controlPlanes)
+	}
 	steps := []struct {
 		name   string
 		reboot bool // needs a provisioner whose nodes can reboot
