@@ -378,7 +378,7 @@ The controller holds a rollout on its own when it cannot see what happened, and 
 
 Decisions 38 and 39 record how.
 
-### 9.6. Upgrade window
+### 9.7. Upgrade window
 
 `spec.rollout.window` names when disruptive node operations may start: weekly recurring windows read in an IANA time zone, absolute ranges, or both. Without one, they start at any time. A drain with its reboot or Talos upgrade, and a node's Kubernetes upgrade step, start only when the window stays open long enough for them to finish within the configured timeouts; a node otherwise waits in preflight, after its dry run and its approval. A drained node whose stage or install has not started when the window can no longer fit the rest is uncordoned and returned to service unchanged, and drained again in the next window. A node whose stage or install has started finishes its reboot and verification. A node that fails is held for an operator whatever the window. Live changes are not limited. Status reports whether the window is open, when it closes and when it next opens. Decisions 40 and 41 record the rules.
 
