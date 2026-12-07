@@ -604,7 +604,7 @@ The repository itself needs more than neutral text:
 | Pull requests and issues | Their text discusses Contain sites, internal issues and internal repositories. | Read them before the switch; edit what should not be public. |
 | Renovate | Done: `renovate.json` is inline and extends only public presets. | Nothing. |
 | Community files | Done: `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS`, issue and pull request templates. | Nothing. |
-| Image | No release has been published. A release build attaches signed build provenance and an SBOM to the image, and signed provenance to the release manifest. | A public GHCR package. |
+| Image | Done: v0.1.0 is released, and its GHCR package is public. A release build attaches signed build provenance and an SBOM to the image, and signed provenance to the release manifest. | Nothing. |
 | Fork pull requests | Not possible while the repository is internal. | Require approval before workflows run for outside contributors; the `e2e-qemu` label runs a fork's code under `sudo` on a GitHub-hosted runner. |
 | Switch | Not started. | Netic's sign-off, then the visibility change. Both are human steps. |
 
