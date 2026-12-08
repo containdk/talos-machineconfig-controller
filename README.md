@@ -15,7 +15,7 @@ The controller uses the package to resolve the configuration it reads.
 
 The project is alpha.
 The API is `talos.netic.dk/v1alpha1`, and it may still change in breaking ways.
-No release has been published yet.
+The first release is [v0.1.0][release]. Its image is `ghcr.io/containdk/talos-machineconfig-controller:v0.1.0`, for `linux/amd64` and `linux/arm64`.
 
 The end-to-end tests run the controller against Talos v1.14.5 clusters in Docker and QEMU: adoption, `DiffOnly` reporting, a live try and commit, the approval gate, an approved drain and reboot of each worker, and a Talos upgrade to v1.14.7.
 [docs/plan.md][plan] section 17 lists the open questions.
@@ -167,6 +167,7 @@ Apache License 2.0, see [LICENSE][licence].
 [metrics]: docs/metrics.md
 [operations]: docs/operations.md
 [plan]: docs/plan.md
+[release]: https://github.com/containdk/talos-machineconfig-controller/releases/tag/v0.1.0
 [samples]: config/samples/
 [security]: docs/security.md
 [security-policy]: SECURITY.md
