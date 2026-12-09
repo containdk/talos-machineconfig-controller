@@ -16,6 +16,8 @@ No rule here depends on a file outside this repository.
 | `api/v1alpha1/` | `TalosCluster` and `MachineConfigSet`. `zz_generated.deepcopy.go` is generated. |
 | `cmd/controller/` | The controller binary. |
 | `cmd/compose/` | The `compose` command, which writes the configuration layout from Talos patches. |
+| `cmd/approval/` | The `approval` command, which prints the approval a waiting rollout needs and a summary of it. |
+| `internal/approval/` | Works out that approval and the summary from a `MachineConfigSet`'s status. |
 | `pkg/machineconfig/` | The contract: layout, token grammar, secret field paths, tokenization, resolution, composition. |
 | `internal/controller/` | The reconcilers. They observe, call `rollout.Decide`, persist status, then execute actions. |
 | `internal/rollout/` | `Decide`: the pure rollout state machine. |

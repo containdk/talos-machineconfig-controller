@@ -131,7 +131,7 @@ The Makefile installs controller-gen, golangci-lint and setup-envtest into `bin/
 | `make lint` | Runs golangci-lint with `.golangci.yml`. |
 | `make test` | Runs `go test -race ./...` with `KUBEBUILDER_ASSETS` pointing at envtest binaries for Kubernetes 1.37. |
 | `make test-e2e` | Creates a Talos cluster in Docker, installs the controller and runs it through rollouts. `E2E_PROVISIONER=qemu` adds the reboot and upgrade scenarios. See [test/e2e/README.md][e2e]. |
-| `make build` | Builds `bin/controller` and `bin/compose`. |
+| `make build` | Builds `bin/controller`, `bin/compose` and `bin/approval`. |
 | `make docker-build` | Builds the image. Set `IMG` to change the tag. |
 
 Commit the output of `make generate manifests`.
@@ -143,6 +143,7 @@ CI fails when it differs from what the Go code generates.
 
 A `vX.Y.Z` tag builds `ghcr.io/containdk/talos-machineconfig-controller:vX.Y.Z` for amd64 and arm64.
 The image holds `/controller`, the entrypoint, and `/compose`, so one tag pins both sides of the contract.
+It also holds `/approval`, which prints the approval a waiting rollout needs, [docs/operations.md][operations] section 4.
 The release attaches the rendered manifest, `talos-machineconfig-controller.yaml`.
 
 The image carries an SBOM, and both the image and the manifest carry signed build provenance.
