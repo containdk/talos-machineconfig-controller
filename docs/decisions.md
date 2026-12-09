@@ -658,7 +658,7 @@ The `approval` command reads one `MachineConfigSet` from the Kubernetes API and 
 It prints an approval only when the rollout is `AwaitingApproval` and the approval in effect, from the spec or the break-glass annotation, does not already approve it.
 The ID is given with `--id` or derived from the current time to the second, which no earlier approval of a run can carry unless it was given by hand.
 An ID equal to the one the rollout already used, in `status.rollout.approval` or in the approval in effect when `ApprovalRequired` has the reason `ApprovalUsed`, is refused.
-The approval goes to standard output, as an `approvedReboot` block, a one-operation RFC 6902 JSON Patch at a given pointer, or that patch at the path Contain's tooling uses.
+The approval goes to standard output, as an `approvedReboot` block, a one-operation RFC 6902 JSON Patch at a given pointer, or that patch at the cluster value `clusterType.talosConfig.approvedReboot` that Contain's rendering reads, [contain.md][contain] section 2.
 A summary goes to standard error: the cluster, the digest and revision, the `ApprovalRequired` condition, the approval in effect and the one the run used, the Kubernetes steps, and per node its phase, Talos versions, installer pull, dry run, reboot paths and message.
 The exit code is 2 when there is nothing to approve.
 
@@ -667,6 +667,7 @@ The command needs `get` on `machineconfigsets` and nothing else; it sends nothin
 The summary holds only status, which never carries a configuration value.
 A node's Kubernetes versions are not in status, so the summary shows the step order and the waiting node's message, which names the versions the step moves to, but not each node's versions from and to.
 Only the waiting node has run its dry run; the other nodes run theirs in turn, so the summary cannot show a dry run on every node.
+A JSON Patch `add` needs the parent of its pointer to exist, so the patch applies only where the values already hold `clusterType.talosConfig`; the tool that owns those values guarantees it, and the command does not create the parent.
 The summary is plain text for a person; a pipeline that needs structured data reads the object itself.
 
 [architecture]: architecture.md

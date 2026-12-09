@@ -126,8 +126,9 @@ type Output struct {
 }
 
 // conductorPath is where the Contain cluster type reads a cluster's
-// approval from, below the cluster's spec.values.
-const conductorPath = "/clusters/%s/spec/values/local/talos/approvedReboot"
+// approval from. The add needs clusterType.talosConfig to exist; the
+// cluster type guarantees it, so the command does not create it.
+const conductorPath = "/clusters/%s/spec/values/local/clusterType/talosConfig/approvedReboot"
 
 // Write writes the approval in the output's format.
 func Write(w io.Writer, a v1alpha1.RebootApproval, o Output) error {

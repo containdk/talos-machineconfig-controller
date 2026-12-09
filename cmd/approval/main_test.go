@@ -43,7 +43,7 @@ func TestRunPrintsConductorPatch(t *testing.T) {
 	require.Equal(t, 0, code, stderr.String())
 	assert.Equal(t, "talos-system", got.namespace)
 	assert.Equal(t, "workload", got.name)
-	assert.Equal(t, `[{"op":"add","path":"/clusters/management/spec/values/local/talos/approvedReboot","value":{"digest":"`+digest+`","id":"20260102T030405Z"}}]`+"\n", stdout.String())
+	assert.Equal(t, `[{"op":"add","path":"/clusters/management/spec/values/local/clusterType/talosConfig/approvedReboot","value":{"digest":"`+digest+`","id":"20260102T030405Z"}}]`+"\n", stdout.String())
 	assert.Contains(t, stderr.String(), "Rollout digest:   "+digest)
 }
 

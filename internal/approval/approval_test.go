@@ -171,7 +171,7 @@ func TestWrite(t *testing.T) {
 		{
 			name: "conductor patch",
 			out:  Output{Format: FormatConductorPatch, Cluster: "a/b~c"},
-			want: `[{"op":"add","path":"/clusters/a~1b~0c/spec/values/local/talos/approvedReboot","value":{"digest":"` + digest + `","id":"change-1"}}]` + "\n",
+			want: `[{"op":"add","path":"/clusters/a~1b~0c/spec/values/local/clusterType/talosConfig/approvedReboot","value":{"digest":"` + digest + `","id":"change-1"}}]` + "\n",
 		},
 	}
 	for _, tt := range tests {

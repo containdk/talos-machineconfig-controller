@@ -157,7 +157,8 @@ The dry run has already accepted the configuration on that node by then.
     ```
 
     When a tool renders the manifest from other values, write the approval into those values instead.
-    `--format json-patch --patch-path <pointer>` prints a one-operation RFC 6902 JSON Patch that adds the approval at the pointer, and `--format conductor-patch` the patch Contain's tooling applies, [contain.md][contain] section 2.
+    `--format json-patch --patch-path <pointer>` prints a one-operation RFC 6902 JSON Patch that adds the approval at the pointer, and `--format conductor-patch` the patch Contain's tooling applies, at the cluster value `clusterType.talosConfig.approvedReboot`, [contain.md][contain] section 2.
+    An `add` needs the object it adds to, so the parent of the pointer must already exist; the command does not create it.
 
 1. Open a pull request, have it reviewed, and merge it.
    Flux applies the manifest and the rollout continues: drain, staged apply, and a reboot only once the node's persisted configuration is read back as the desired one.
