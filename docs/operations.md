@@ -108,25 +108,57 @@ A change that needs a reboot stops the rollout with phase `AwaitingApproval` and
 The condition message carries the rollout digest, and `rebootPaths` on each node names the paths that need the reboot.
 The dry run has already accepted the configuration on that node by then.
 
-1. Read the digest:
+1. Print the approval and what it approves with the `approval` command, `bin/approval` after `make build` or `/approval` in the image:
 
     ```shell
-    kubectl -n talos-system get mcs workload -o jsonpath='{.status.rollout.digest}{"\n"}'
+    approval -n talos-system workload
     ```
 
-1. Review the configuration change in the pull request that produced it, and the reboot paths in status.
-1. Set the digest in the `MachineConfigSet` manifest in the repository Flux applies it from:
+    It reads the `MachineConfigSet` with the current kubeconfig context, and needs only `get` on `machineconfigsets`; it needs no Git or Talos credentials.
+    The summary goes to standard error, and the approval to standard output:
+
+    ```text
+    MachineConfigSet: talos-system/workload
+    Cluster:          workload
+    Rollout digest:   sha256:<digest>
+    Revision:         main@sha1:<commit>
+    Phase:            AwaitingApproval
+    ApprovalRequired: True, AwaitingApproval: approve rollout digest sha256:<digest> in spec.rollout.approvedReboot.digest to reboot cp-1, worker-1
+    Reboot required:  true
+
+    NODE      ROLE          PHASE             TALOS               INSTALLER   DRY RUN  REBOOT PATHS           MESSAGE
+    cp-1      controlplane  AwaitingApproval  v1.13.4 -> v1.14.1  pulled      passed   machine.install.image  the Talos upgrade from v1.13.4 to v1.14.1 needs a reboot; approve rollout digest sha256:<digest>
+    worker-1  worker        Pending           v1.13.4 -> v1.14.1  pulled      -        -                      -
+    ```
+
+    ```yaml
+    approvedReboot:
+      digest: sha256:<digest>
+      id: 20261209T140405Z
+    ```
+
+    The summary holds what status holds and never a configuration value.
+    `TALOS` shows the versions from and to for a node the rollout upgrades, and `INSTALLER` whether the node pulled the installer; every node pulls it before any node waits for an approval.
+    `DRY RUN` is `passed` for the node waiting for the approval; the other nodes are dry-run when their turn comes.
+    For a Kubernetes upgrade, `Kubernetes steps` lists the steps in order with the current one in brackets, and the message of the waiting node names the component versions the step moves to.
+    The command takes `--context`, `--kubeconfig` and `--id`, which replaces the ID it derives from the current time.
+    It prints no approval, and exits with 2, when the rollout is not `AwaitingApproval`, when the approval in effect already approves it, or when the given ID is the one the rollout already used.
+
+1. Review the configuration change in the pull request that produced it, and the summary.
+1. Put the approval in the `MachineConfigSet` manifest in the repository Flux applies it from, under `spec.rollout`:
 
     ```yaml
     spec:
       rollout:
         rebootPolicy: Manual
         approvedReboot:
-          digest: sha256:<digest from step 1>
-          id: <a name for this approval, such as the change number>
+          digest: sha256:<digest>
+          id: <the ID the command printed>
     ```
 
-    The `id` is optional the first time a digest is approved.
+    When a tool renders the manifest from other values, write the approval into those values instead.
+    `--format json-patch --patch-path <pointer>` prints a one-operation RFC 6902 JSON Patch that adds the approval at the pointer, and `--format conductor-patch` the patch Contain's tooling applies, at the cluster value `clusterType.talosConfig.approvedReboot`, [contain.md][contain] section 2.
+    An `add` needs the object it adds to, so the parent of the pointer must already exist; the command does not create it.
 
 1. Open a pull request, have it reviewed, and merge it.
    Flux applies the manifest and the rollout continues: drain, staged apply, and a reboot only once the node's persisted configuration is read back as the desired one.
@@ -140,15 +172,8 @@ An approval applies to one run of the rollout.
 Before the first drain, Talos upgrade or Kubernetes step under the approval, the controller records the run in `status.rollout.approval` and on every node, in the node's META partition under key `0x0e`.
 A resume continues the same run.
 When the same digest is due again later, as after drift, the rollout stops at `AwaitingApproval` and `ApprovalRequired` has the reason `ApprovalUsed`, naming the earlier run and a node that records it.
-Approve the new run with a new `id`, reviewed like any approval:
-
-```yaml
-spec:
-  rollout:
-    approvedReboot:
-      digest: sha256:<the same digest>
-      id: <a new value>
-```
+Approve the new run with a new `id`, reviewed like any approval.
+The `approval` command prints it: the same digest with a new ID.
 
 The record on the nodes is what keeps a restored management cluster from reusing an approval.
 After an etcd restore of the cluster the controller runs in, an approval the nodes record as used asks for a new `id` again, even though the restored status does not know of the use.
@@ -606,6 +631,7 @@ Route the rollout's state through one of these instead:
 
 Decision 42 in [decisions.md](decisions.md) records why the controller does not post to the notification-controller itself.
 
+[contain]: contain.md
 [decisions]: decisions.md
 [metrics]: metrics.md
 [samples]: ../config/samples/

@@ -15,14 +15,18 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/controller ./cmd/controller && \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w" -o /out/compose ./cmd/compose
+    go build -trimpath -ldflags="-s -w" -o /out/compose ./cmd/compose && \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/approval ./cmd/approval
 
 FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 # One image carries both halves of the contract in pkg/machineconfig: the
 # controller, and /compose, the optional composer that writes the configuration.
+# /approval prints the approval a waiting rollout needs, for a pipeline step.
 COPY --from=builder /out/controller /controller
 COPY --from=builder /out/compose /compose
+COPY --from=builder /out/approval /approval
 
 USER 65532:65532
 

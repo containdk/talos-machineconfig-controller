@@ -77,9 +77,10 @@ test-e2e-clean: ## Remove the clusters, VMs, containers and work directories e2e
 ##@ Build
 
 .PHONY: build
-build: ## Build bin/controller and bin/compose.
+build: ## Build bin/controller, bin/compose and bin/approval.
 	go build -o bin/controller ./cmd/controller
 	go build -o bin/compose ./cmd/compose
+	go build -o bin/approval ./cmd/approval
 
 .PHONY: docker-build
 docker-build: ## Build the container image, tagged IMG.

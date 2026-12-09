@@ -17,7 +17,11 @@ On a hypervisor cluster, draining a node live-migrates its virtual machines, so 
 Contain renders each site's Talos patches from its platform definitions and composes them into the layout [contract.md][contract] describes, with the `compose` command in a pipeline that runs on every branch.
 A person reviews the generated change, and Flux delivers it to the controller once it is merged.
 
-A reboot approval is a commit too: it sets `spec.rollout.approvedReboot.digest` in the `MachineConfigSet` manifest and is reviewed like any other change.
+A reboot approval is a commit too, reviewed like any other change.
+Contain renders the `MachineConfigSet` from the cluster's values, so the approval is the cluster value `clusterType.talosConfig.approvedReboot` in the cluster's local values, with `digest` and `id`, which the rendering writes into `spec.rollout.approvedReboot`.
+`approval --format conductor-patch` prints it as the one-operation JSON Patch that `conductor patch clusters`, Contain's tool for cluster values, applies: an `add` at `/clusters/<cluster>/spec/values/local/clusterType/talosConfig/approvedReboot`.
+An `add` needs its parent to exist, so the patch applies only where `clusterType.talosConfig` is already in the cluster's local values; the cluster type guarantees it, and the command does not create it.
+`<cluster>` is the set's `spec.clusterRef.name` unless `--cluster` names another.
 Contain does not allow automated remediation that reboots infrastructure, which is why the controller has no automatic reboot policy.
 
 ## 3. Upgrades
