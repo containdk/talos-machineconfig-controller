@@ -20,6 +20,7 @@ func TestLoadCredentialsClusterSecretKeys(t *testing.T) {
 		data      map[string][]byte
 		wantErr   string
 		bootstrap []byte
+		noTalos   bool
 	}{
 		{
 			name:      "both keys",
@@ -35,9 +36,11 @@ func TestLoadCredentialsClusterSecretKeys(t *testing.T) {
 			data: map[string][]byte{machineconfig.SecretKeyTalosSecrets: []byte("talos"), machineconfig.SecretKeyBootstrapSecrets: {}},
 		},
 		{
-			name:    "no talos secrets",
-			data:    map[string][]byte{machineconfig.SecretKeyBootstrapSecrets: []byte("bootstrap")},
-			wantErr: reasonSecretInvalid,
+			// The set reconciler recovers the bundle from a control plane.
+			name:      "no talos secrets",
+			data:      map[string][]byte{machineconfig.SecretKeyBootstrapSecrets: []byte("bootstrap")},
+			bootstrap: []byte("bootstrap"),
+			noTalos:   true,
 		},
 	}
 	for _, tt := range tests {
@@ -65,7 +68,11 @@ func TestLoadCredentialsClusterSecretKeys(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, string(cr.Secrets.TalosSecrets), "talos")
+			if tt.noTalos {
+				assert.Empty(t, cr.Secrets.TalosSecrets)
+			} else {
+				assert.Equal(t, string(cr.Secrets.TalosSecrets), "talos")
+			}
 			assert.Equal(t, string(cr.Secrets.BootstrapSecrets), string(tt.bootstrap))
 		})
 	}

@@ -186,7 +186,7 @@ A revision that arrives during a rollout waits until the rollout ends.
 The exception is a rollout paused for a reason its own configuration causes, such as a dry run the node rejected: while no node is in the middle of a change, a newer revision with another digest replaces it, [decisions.md][decisions] entry 34.
 
 The snapshot holds tokenized configuration only, the same content that is in Git, so it stores no secret.
-Tokens are resolved again from the cluster Secret on every reconcile.
+Tokens are resolved again from the cluster Secret on every reconcile, or from the bundle recovered from a control plane when the Secret holds none.
 When the rollout ends, the snapshot is deleted.
 If the snapshot is missing while a rollout is active, the rollout stalls.
 

@@ -100,8 +100,10 @@ type MachineConfigSetReconciler struct {
 	// The pure functions, replaceable in tests. Nil means the real one.
 	LoadDir func(fsys fs.FS, dir string) ([]machineconfig.NodeConfig, error)
 	Resolve func(tokenized []byte, s machineconfig.Secrets) ([]byte, error)
-	Digest  func(cfg []byte) (string, error)
-	Version func(cfg []byte) (string, error)
+	// RecoverSecrets defaults to machineconfig.SecretsFromConfig.
+	RecoverSecrets func(cfg []byte) ([]byte, error)
+	Digest         func(cfg []byte) (string, error)
+	Version        func(cfg []byte) (string, error)
 	// InstallerImage defaults to machineconfig.InstallerImage.
 	InstallerImage func(cfg []byte) (string, error)
 	// KubernetesVersions defaults to machineconfig.ReadKubernetesVersions.
@@ -164,6 +166,9 @@ func (r *MachineConfigSetReconciler) init() {
 		}
 		if r.Resolve == nil {
 			r.Resolve = machineconfig.Resolve
+		}
+		if r.RecoverSecrets == nil {
+			r.RecoverSecrets = machineconfig.SecretsFromConfig
 		}
 		if r.Digest == nil {
 			r.Digest = machineconfig.Digest
@@ -339,7 +344,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 		return ctrl.Result{}, err
 	}
 
-	ds, err := r.desiredState(ctx, set, creds.Secrets)
+	ds, err := r.desiredState(ctx, set, r.clusterSecrets(set, &tc, creds))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -481,7 +486,7 @@ func (r *MachineConfigSetReconciler) reconcile(ctx context.Context, set *v1alpha
 // desiredState loads the desired configuration: the pinned snapshot while a
 // rollout is active, the source otherwise. A missing snapshot is re-pinned only
 // from the same revision; it never falls back to a newer one.
-func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1alpha1.MachineConfigSet, secrets machineconfig.Secrets) (*desiredState, error) {
+func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1alpha1.MachineConfigSet, secrets *clusterSecrets) (*desiredState, error) {
 	ds := &desiredState{}
 	ro := set.Status.Rollout
 	active := ro != nil && ro.Phase != v1alpha1.RolloutCompleted
@@ -497,7 +502,7 @@ func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1al
 					ds.Newer = r.newerDesired(ctx, set, secrets)
 				}
 			}
-			return r.resolve(ds, secrets)
+			return r.resolve(ctx, ds, secrets)
 		case !errors.Is(err, source.ErrSnapshotNotFound):
 			return nil, fmt.Errorf("loading snapshot %s: %w", ro.SnapshotName, err)
 		}
@@ -528,14 +533,14 @@ func (r *MachineConfigSetReconciler) desiredState(ctx context.Context, set *v1al
 		}
 	}
 	ds.Revision, ds.Nodes, ds.Repin = art.Revision, nodes, active
-	return r.resolve(ds, secrets)
+	return r.resolve(ctx, ds, secrets)
 }
 
 // newerDesired loads the source's revision while a paused rollout is pinned
 // to an older one, so Decide can replace the rollout with it. A revision
 // that cannot be loaded or resolved is left waiting: it must never stop the
 // pinned rollout's reconcile.
-func (r *MachineConfigSetReconciler) newerDesired(ctx context.Context, set *v1alpha1.MachineConfigSet, secrets machineconfig.Secrets) rollout.Desired {
+func (r *MachineConfigSetReconciler) newerDesired(ctx context.Context, set *v1alpha1.MachineConfigSet, secrets *clusterSecrets) rollout.Desired {
 	log := ctrl.LoggerFrom(ctx)
 	art, err := r.Fetcher.Fetch(ctx, set.Spec.SourceRef, set.Namespace, set.Spec.Path)
 	if err != nil {
@@ -547,7 +552,7 @@ func (r *MachineConfigSetReconciler) newerDesired(ctx context.Context, set *v1al
 		log.Info("the newer revision cannot replace the paused rollout", "revision", art.Revision, "reason", err.Error())
 		return rollout.Desired{}
 	}
-	newer, err := r.resolve(&desiredState{Revision: art.Revision, Nodes: nodes}, secrets)
+	newer, err := r.resolve(ctx, &desiredState{Revision: art.Revision, Nodes: nodes}, secrets)
 	if err != nil {
 		log.Info("the newer revision cannot replace the paused rollout", "revision", art.Revision, "reason", err.Error())
 		return rollout.Desired{}
@@ -556,7 +561,11 @@ func (r *MachineConfigSetReconciler) newerDesired(ctx context.Context, set *v1al
 }
 
 // resolve resolves every node's configuration and computes the digests.
-func (r *MachineConfigSetReconciler) resolve(ds *desiredState, secrets machineconfig.Secrets) (*desiredState, error) {
+func (r *MachineConfigSetReconciler) resolve(ctx context.Context, ds *desiredState, cs *clusterSecrets) (*desiredState, error) {
+	secrets, err := cs.forNodes(ctx, ds.Nodes)
+	if err != nil {
+		return nil, err
+	}
 	ds.Resolved = make(map[string][]byte, len(ds.Nodes))
 	ds.Desired = rollout.Desired{Revision: ds.Revision}
 	for _, n := range ds.Nodes {
@@ -862,7 +871,7 @@ var ownReasons = map[string]bool{
 	ReasonConflictingSet: true, ReasonClusterNotFound: true, ReasonArtifactNotReady: true,
 	ReasonSourceNotAllowed: true, ReasonFetchFailed: true, ReasonInvalidConfiguration: true,
 	ReasonSnapshotNotFound: true, ReasonTalosClientFailed: true, ReasonSuspended: true,
-	reasonSecretNotFound: true, reasonSecretInvalid: true,
+	ReasonTalosSecretsUnavailable: true, reasonSecretNotFound: true, reasonSecretInvalid: true,
 }
 
 func withoutOwnConditions(st v1alpha1.MachineConfigSetStatus) v1alpha1.MachineConfigSetStatus {

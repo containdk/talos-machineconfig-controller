@@ -23,7 +23,7 @@ All Secrets live in the controller's namespace, `talos-system`, beside the `Talo
 | :--- | :--- | :--- | :--- |
 | `talosconfig-<cluster>` | `talosconfig` | mTLS client certificate and key for the cluster's Talos API | Whoever installs the cluster |
 | `kubeconfig-<cluster>` | `kubeconfig` | Kubernetes credentials for a remote cluster. Absent for the management cluster, where the controller uses its service account. | Whoever installs the cluster |
-| `talos-secrets-<cluster>` | `talos-secrets.yaml`, `bootstrap-secrets.yaml` | The cluster's Talos secrets bundle and bootstrap secrets, used to resolve tokens | Whoever holds the secrets bundle the cluster was generated from |
+| `talos-secrets-<cluster>` | `talos-secrets.yaml` (optional), `bootstrap-secrets.yaml` | The cluster's Talos secrets bundle and bootstrap secrets, used to resolve tokens. Without the bundle, the controller recovers it from a control plane. | Whoever holds the secrets bundle the cluster was generated from, or nobody for the bundle |
 
 TLS verification against the Talos API is mandatory.
 There is no insecure mode.
@@ -33,6 +33,7 @@ Nothing but that read crosses the connection, and its answer can only stop the c
 
 The cluster Secret puts a cluster's Talos PKI in a new place, beside wherever the secrets bundle was kept after installation.
 Give it the same custody, rotation and audit as the cluster's other administrative secrets.
+Leaving `talos-secrets.yaml` out avoids that copy: `os:admin` can read every key from a control plane's configuration anyway, and the controller then derives the bundle in memory, [contract.md][contract] section 5.
 The management cluster's own Secret holds the PKI of the cluster it sits on, so anyone who can read Secrets in the controller's namespace there holds `os:admin` on that cluster.
 
 ## 3. Talos roles per operation
@@ -96,3 +97,4 @@ A token left unresolved is an error.
 
 [contain]: contain.md
 [decisions]: decisions.md
+[contract]: contract.md

@@ -101,6 +101,7 @@ You need a management cluster with Flux source-controller in `flux-system`, the 
    ```
 
    A remote cluster also needs a Secret with its kubeconfig under the key `kubeconfig`.
+   The `talos-secrets.yaml` key may be left out: the controller then recovers the bundle from a control plane, [docs/contract.md][contract] section 5.
 
 1. Copy [config/samples/][samples], set the Git URL and paths, and apply the `GitRepository`, `TalosCluster` and `MachineConfigSet`.
 
