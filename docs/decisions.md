@@ -1163,6 +1163,23 @@ The composed result depends on the controller's Talos machinery library as well 
 The version contract in `cluster.yaml` keeps generation defaults fixed within a Talos minor version, the snapshot pins what a rollout composed, and every resulting change goes through the classifier and its gates like any other.
 A patch that does not compose or validate stalls the set with `InvalidConfiguration`, as an invalid `machineconfig.yaml` does.
 
+## 46. A trusted roots change that keeps the certificates has no effect
+
+**Context.**
+`TrustedRootsConfig` is `Reboot`, because processes that loaded the CA bundle keep the old roots until they restart.
+Renaming the documents, or splitting and merging them, changes the configuration but not the bundle: `secrets/trusted_roots.go` in Talos concatenates the certificates of every `TrustedRootsConfig` document into one file.
+Such a rename then asked for a reboot of every node, although a Talos dry run in `no-reboot` mode applies it without one.
+
+**Decision.**
+When the certificates across all `TrustedRootsConfig` documents are the same on both sides, compared as a sorted list of decoded PEM blocks, every `TrustedRootsConfig` change is `Ignored`.
+A certificate added, removed or replaced keeps every `TrustedRootsConfig` change at `Reboot`.
+See [reboot-classification.md][reboot-classification] section 4.
+
+**Consequences.**
+A rename rolls out with the rest of the configuration on the live path, or alone, without approval.
+Order and grouping of certificates are not compared: they do not change which roots a node trusts.
+Content that is not PEM is compared as trimmed text, so it never makes two different sets look equal.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [metrics]: metrics.md

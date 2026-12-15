@@ -35,6 +35,9 @@ An installer image whose tag names another Talos version than the node's active 
 The comparison sees two configurations, not the node, so the controller turns `Upgrade` back into `Ignored` for a node that already runs the version the image names.
 `Upgrade` does not count as a reboot in the comparison; under `talosUpgrade: Controller` the rollout plans the upgrade from the node's version, see [operations.md](operations.md) section 11.
 
+A change to `TrustedRootsConfig` documents that leaves the set of certificates across all of them unchanged, such as a rename or a split, is `Ignored`.
+`secrets/trusted_roots.go` writes one bundle from the certificates of every such document, so the bundle's content stays the same; see [decisions.md](decisions.md) entry 46.
+
 A Kubernetes component image whose tag names another version than the node's active configuration, or that one side names and the other does not, is classified `KubernetesVersion`, ranked above `Live` and below `Reboot`.
 The paths are `machine.kubelet.image`, `cluster.apiServer.image`, `cluster.controllerManager.image` and `cluster.scheduler.image`, and `image` in the `KubeletConfig`, `KubeAPIServerConfig`, `KubeControllerManagerConfig` and `KubeSchedulerConfig` documents.
 Talos applies such a change live: `k8s/kubelet_service.go` restarts the kubelet and `k8s/control_plane_static_pod.go` re-renders the static pods.
@@ -116,7 +119,7 @@ These are `Reboot` because the source shows they are read at boot or not reconci
 Uncertain: plausibly reconciled at runtime, but not traced far enough to classify `Live`.
 
 - `machine.env`, `EnvironmentConfig`: `runtime/environment.go` updates a resource, but services read the environment when they start.
-- `TrustedRootsConfig`: `secrets/trusted_roots.go` rewrites the bundle, but processes that loaded it earlier keep the old roots.
+- `TrustedRootsConfig`: `secrets/trusted_roots.go` rewrites the bundle, but processes that loaded it earlier keep the old roots. A change that keeps the same certificates is `Ignored`, section 4.
 - `machine.features.rbac`, `machine.features.apidCheckExtKeyUsage`, `machine.features.diskQuotaSupport`, `machine.features.imageCache`, `ImageCacheConfig`.
 - `BGPInstanceConfig` (`network/bgp_instance_config.go`), `SideroLinkConfig` (`siderolink/config.go`), `PCIDriverRebindConfig` (`hardware/pci_driver_rebind_config.go`), `ContainerConfig` (`containers/config.go`), `SecurityProfileConfig`, `ImageVerificationConfig`, `FilesystemScrubConfig`, `FilesystemTrimConfig`.
 - `machine.kubelet.skipNodeRegistration`, `KubeNodeConfig/skipNodeRegistration`.
