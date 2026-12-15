@@ -31,7 +31,8 @@ var notStallReasons = map[string]bool{
 	// Reasons of the ApprovalRequired, Ready, SourceReady and TalosCluster conditions.
 	"ApprovalRequired": true, "Suspended": true, "WaitingForRollout": true,
 	"ArtifactReady": true, "ArtifactNotReady": true, "FetchFailed": true, "TalosClientFailed": true,
-	"Valid": true, "TalosconfigInvalid": true, "KubeconfigInvalid": true,
+	"TalosSecretsUnavailable": true,
+	"Valid":                   true, "TalosconfigInvalid": true, "KubeconfigInvalid": true,
 }
 
 var reasonIdent = regexp.MustCompile(`^[Rr]eason[A-Z]`)

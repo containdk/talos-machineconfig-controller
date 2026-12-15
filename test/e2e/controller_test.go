@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
+	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
 )
 
 const (
@@ -54,6 +55,9 @@ func TestController(t *testing.T) {
 		fn     func(*testing.T)
 	}{
 		{"adopted configuration is in sync", false, testAdoptedInSync},
+		// Every later step then resolves with the bundle recovered from the
+		// control plane: a wrong one shows as certificate and key changes.
+		{"without a stored bundle the secrets are recovered from the control plane", false, testRecoversWithoutBundle},
 		{"DiffOnly reports a change and applies nothing", false, testDiffOnly},
 		{"Reconcile applies a live change", true, testLiveChange},
 		{"a reboot-requiring change waits for approval", false, testAwaitsApproval},
@@ -78,6 +82,25 @@ func testAdoptedInSync(t *testing.T) {
 	before := snapshotVersions(t)
 	set := waitForSet(t, 5*time.Minute, "every node InSync", func(s *v1alpha1.MachineConfigSet) bool {
 		return allNodes(s, func(n v1alpha1.NodeStatus) bool { return n.Phase == v1alpha1.NodeInSync })
+	})
+	for _, n := range set.Status.Nodes {
+		assert.Equal(t, int32(0), n.ChangeCount, "node %s changes", n.Name)
+	}
+	assert.Equal(t, before, snapshotVersions(t), "MachineConfig versions")
+}
+
+func testRecoversWithoutBundle(t *testing.T) {
+	before := snapshotVersions(t)
+	var s corev1.Secret
+	key := types.NamespacedName{Namespace: controllerNamespace, Name: "talos-secrets-" + objectName}
+	require.NoError(t, env.kube.Get(t.Context(), key, &s))
+	delete(s.Data, machineconfig.SecretKeyTalosSecrets)
+	require.NoError(t, env.kube.Update(t.Context(), &s))
+
+	set := waitForSet(t, 5*time.Minute, "the source resolved and every node InSync", func(s *v1alpha1.MachineConfigSet) bool {
+		c := apimeta.FindStatusCondition(s.Status.Conditions, v1alpha1.ConditionSourceReady)
+		return c != nil && c.Status == metav1.ConditionTrue &&
+			allNodes(s, func(n v1alpha1.NodeStatus) bool { return n.Phase == v1alpha1.NodeInSync })
 	})
 	for _, n := range set.Status.Nodes {
 		assert.Equal(t, int32(0), n.ChangeCount, "node %s changes", n.Name)

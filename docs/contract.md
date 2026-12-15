@@ -61,10 +61,16 @@ A `TalosCluster` names, in `spec.secretsSecretRef`, a Secret in its own namespac
 
 | Key | Required | Content |
 | :--- | :--- | :--- |
-| `talos-secrets.yaml` | yes | The cluster's secrets bundle, as `talosctl gen secrets` writes it. For a running cluster, `talosctl gen secrets --from-controlplane-config controlplane.yaml` recovers it from a control-plane configuration. |
+| `talos-secrets.yaml` | no | The cluster's secrets bundle, as `talosctl gen secrets` writes it. Without it, the controller reads a control plane's running configuration and derives the bundle in memory, as `talosctl gen secrets --from-controlplane-config` does; see below. |
 | `bootstrap-secrets.yaml` | no | A mapping of groups to keys to string values, for `${bootstrap-secret:...}` tokens. |
 
 The controller reads the Secret into memory only, and never writes a resolved value to a log, an event or status.
+
+A Secret without `talos-secrets.yaml` makes the controller recover the bundle from the cluster itself.
+It reads the active configuration of a control plane the set names, trying each in turn, and keeps the derived bundle in memory until the cluster's Talos credential changes.
+The read needs `os:admin`, which the controller holds anyway to apply configuration, so leaving the key out adds no access and removes a stored copy of the cluster's keys.
+When no control plane answers, `SourceReady` is `False` with the reason `TalosSecretsUnavailable` and nothing is applied.
+The running cluster's keys then win over any in a composed configuration: changing a CA or key is a procedure of its own, not a rollout.
 
 ## 6. Producing the files
 

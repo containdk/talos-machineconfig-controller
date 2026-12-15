@@ -86,7 +86,9 @@ func loadCredentials(ctx context.Context, c client.Reader, tc *v1alpha1.TalosClu
 		return out, nil
 	}
 	name := tc.Spec.SecretsSecretRef.Name
-	ts, _, err := secretKey(ctx, c, tc.Namespace, name, machineconfig.SecretKeyTalosSecrets)
+	// Without talos-secrets.yaml the set reconciler recovers the bundle from a
+	// running control plane; see clusterSecrets.
+	ts, err := optionalSecretKey(ctx, c, tc.Namespace, name, machineconfig.SecretKeyTalosSecrets)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +136,33 @@ type clientCache struct {
 	talos   map[types.NamespacedName]talosEntry
 	kube    map[types.NamespacedName]kubeEntry
 	readers map[types.NamespacedName]readerEntry
+	// bundles holds talos-secrets.yaml recovered from a control plane, keyed
+	// like the Talos client, so a new credential recovers it again.
+	bundles map[types.NamespacedName]bundleEntry
+}
+
+type bundleEntry struct {
+	version string
+	data    []byte
+}
+
+// bundle returns the recovered bundle cached for the credential version.
+func (c *clientCache) bundle(key types.NamespacedName, version string) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.bundles[key]; ok && e.version == version {
+		return e.data
+	}
+	return nil
+}
+
+func (c *clientCache) setBundle(key types.NamespacedName, version string, data []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bundles == nil {
+		c.bundles = map[types.NamespacedName]bundleEntry{}
+	}
+	c.bundles[key] = bundleEntry{version: version, data: data}
 }
 
 type readerEntry struct {
@@ -218,4 +247,5 @@ func (c *clientCache) forget(key types.NamespacedName) {
 	}
 	delete(c.kube, key)
 	delete(c.readers, key)
+	delete(c.bundles, key)
 }

@@ -45,9 +45,11 @@ type TalosClusterSpec struct {
 	// +optional
 	KubeconfigSecretRef *SecretKeyReference `json:"kubeconfigSecretRef,omitempty"`
 
-	// SecretsSecretRef names a Secret with the key "talos-secrets.yaml" and,
-	// when the configuration uses bootstrap-secret tokens, "bootstrap-secrets.yaml".
-	// They resolve the tokens in the machine configuration.
+	// SecretsSecretRef names a Secret whose keys resolve the tokens in the machine
+	// configuration: "talos-secrets.yaml" and, when the configuration uses
+	// bootstrap-secret tokens, "bootstrap-secrets.yaml". Without
+	// "talos-secrets.yaml" the controller recovers the bundle in memory from a
+	// running control plane, with the cluster's Talos credential.
 	SecretsSecretRef LocalObjectReference `json:"secretsSecretRef"`
 
 	// DisruptionBudget limits concurrent unavailability across all rollouts targeting the cluster.

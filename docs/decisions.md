@@ -646,6 +646,26 @@ An attacker who can answer in the node's place can make the controller skip that
 A running node is never probed, since its authenticated read succeeds; an unreachable node is not probed either.
 The check is exercised against a fake client and a TLS server in the unit tests; the end-to-end tests do not yet boot a node into maintenance mode.
 
+## 44. Without a stored bundle, the controller recovers a cluster's Talos secrets from a control plane
+
+**Context.**
+Resolving the tokens needs the cluster's secrets bundle, and the cluster Secret was its only source, so every cluster's Talos and Kubernetes CAs and keys had to be copied into the management cluster and kept there.
+The controller already holds `os:admin` on every cluster it manages, and a control plane's active configuration carries every value of the bundle.
+A stored copy therefore gives nothing the controller could not read, and adds a place the keys can leak from.
+
+**Decision.**
+`talos-secrets.yaml` is optional.
+Without it, the set reconciler reads the active configuration of the first control plane the set names that answers, derives the bundle as `talosctl gen secrets --from-controlplane-config` does, and keeps it in memory, keyed on the Talos credential's version.
+A bundle in the Secret still wins.
+When no control plane answers, `SourceReady` is `False` with `TalosSecretsUnavailable`, the reconcile backs off, and nothing is decided.
+
+**Consequences.**
+No copy of the cluster's keys outside the cluster for upgrades.
+The running cluster's keys are the ones the configuration resolves with, so a CA or key change in Git is not rolled out; it stays a procedure of its own.
+A credential that renews, as a Talos-issued service account credential does every few hours, refreshes the bundle, so a rotation done on the cluster is picked up.
+Recovery needs a reachable control plane; a cluster whose control planes are all down cannot be resolved, and it cannot be rolled out to either.
+`bootstrap-secrets.yaml` still comes from the Secret: values that are not Talos's own have no copy on the nodes to recover.
+
 [architecture]: architecture.md
 
 ## 31. Kubernetes upgrades in the controller, one component at a time
