@@ -12,7 +12,8 @@ It applies the machine configuration committed to Git to the nodes of:
 - every other Talos cluster it has a `TalosCluster` for.
 
 It applies configuration and nothing else.
-It does not compose configuration, provision or remove nodes, or generate secrets.
+It does not provision or remove nodes, or generate secrets.
+It composes configuration only from a cluster's patches in Git, with the shared composer, when the patch layout is used.
 It upgrades Talos only under `spec.rollout.talosUpgrade: Controller`, and the Kubernetes components only under `spec.rollout.kubernetesUpgrade: Controller`, from the versions Git names.
 Under `External`, the default for both, it leaves that upgrade to another tool.
 
@@ -28,6 +29,7 @@ Each node has a directory in the configuration repository, under the path its cl
 
 The set of directories is the node set of the cluster.
 `pkg/machineconfig` writes these files, through the `compose` command or through any tool that imports the package.
+A cluster may instead hold its patches with a `cluster.yaml`, and the controller composes them as it reads them; [contract.md](contract.md) section 1 shows both layouts.
 Secret fields are tokens: `${talos-secret:<path>}` for fields of the Talos secrets bundle, and `${bootstrap-secret:<group>.<key>}` for values from a second file in the cluster Secret, `bootstrap-secrets.yaml`.
 
 Flux source-controller fetches the files through the controller's own `GitRepository`, `talos-machineconfig`, once a change has merged to `main`.

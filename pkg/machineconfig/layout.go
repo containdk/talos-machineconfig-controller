@@ -38,7 +38,18 @@ func ParseNode(b []byte) (Node, error) {
 // name differs from its directory, on an invalid node.yaml, and on duplicate
 // addresses. A directory with neither file is not a node and is skipped. The
 // result is sorted by name.
+//
+// When <dir>/cluster.yaml exists, the directory has the patch layout instead,
+// see ClusterFile: each node is composed from its patches and tokenized, and
+// the result is the same as for the composed layout.
 func LoadDir(fsys fs.FS, dir string) ([]NodeConfig, error) {
+	clusterYAML, err := fs.ReadFile(fsys, path.Join(dir, ClusterFile))
+	switch {
+	case err == nil:
+		return loadPatchLayout(fsys, dir, clusterYAML)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("reading %s: %w", path.Join(dir, ClusterFile), err)
+	}
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", dir, err)

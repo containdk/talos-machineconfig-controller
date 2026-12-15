@@ -12,6 +12,8 @@ import "errors"
 //
 //	<path>/<node>/machineconfig.yaml
 //	<path>/<node>/node.yaml
+//
+// or the patch layout, which LoadDir composes; see ClusterFile.
 const (
 	// MachineConfigFile is the complete, tokenized machine configuration of a node.
 	MachineConfigFile = "machineconfig.yaml"

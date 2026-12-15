@@ -24,7 +24,7 @@ Target Talos version is 1.14. Implementation is Go with controller-runtime.
 
 ### 1.1. Design principles
 
-1. Git is the desired state. The controller never composes configuration; it applies what the composer rendered and a pull request reviewed.
+1. Git is the desired state. The controller applies what the composer rendered and a pull request reviewed, or composes a cluster's reviewed patches itself through the same composer ([decisions.md](decisions.md) entry 45).
 1. No secret is stored in Git and none is needed to render. Secret fields travel as tokens and are resolved in memory by the controller alone.
 1. The controller is generic. It has no knowledge of topology, cluster types, patches or the context of the tool that renders them.
 1. One composer. Bootstrap and day 2 produce the configuration through the same code, so the first commit matches what was installed and a re-run changes nothing.
