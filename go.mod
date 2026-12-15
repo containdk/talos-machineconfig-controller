@@ -6,19 +6,19 @@ require (
 	cel.dev/cel-go v0.33.4
 	github.com/cosi-project/runtime v1.17.1
 	github.com/fluxcd/pkg/apis/meta v1.40.0
-	github.com/fluxcd/source-controller/api v1.10.2
+	github.com/fluxcd/source-controller/api v1.10.3
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-containerregistry v0.22.1
 	github.com/prometheus/client_golang v1.25.0
-	github.com/siderolabs/talos/pkg/machinery v1.14.7
+	github.com/siderolabs/talos/pkg/machinery v1.14.8
 	github.com/stretchr/testify v1.12.1
 	go.yaml.in/yaml/v4 v4.0.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
-	k8s.io/api v0.37.3
-	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.37.3
-	k8s.io/utils v0.0.0-20261203222508-229abab9d2c4
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.37.4
+	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
 	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/yaml v1.6.0
 )
