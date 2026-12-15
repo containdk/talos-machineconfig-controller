@@ -6,7 +6,7 @@ It can also upgrade Talos on those nodes.
 
 The repository also holds `pkg/machineconfig`, the package that composes, tokenizes and resolves machine configuration, and `compose`, a command built on it.
 The controller uses the package to resolve the configuration it reads.
-`compose` is one optional way to write that configuration.
+`compose` is one optional way to write that configuration; the controller can also compose a cluster's patches itself.
 
 [Netic][netic] develops the controller and builds its Contain platform on it.
 [docs/contain.md][contain] describes that deployment.

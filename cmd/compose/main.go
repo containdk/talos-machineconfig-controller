@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/containdk/talos-machineconfig-controller/pkg/machineconfig"
@@ -135,55 +134,20 @@ func composeNode(o options, name string) (composed, string, error) {
 		return composed{}, "", fmt.Errorf("%s names node %q, not the directory's name", machineconfig.NodeFile, node.Name)
 	}
 
-	patches, err := readPatches(dir)
+	patches, err := machineconfig.ReadPatches(os.DirFS(o.inputDir), name)
 	if err != nil {
 		return composed{}, "", err
 	}
-	cfg, err := machineconfig.Compose(machineconfig.ComposeOptions{
-		ClusterName:       o.clusterName,
+	tokenized, err := machineconfig.ComposeNode(machineconfig.Cluster{
+		Name:              o.clusterName,
 		Endpoint:          o.endpoint,
-		Role:              node.Role,
 		TalosVersion:      o.talosVersion,
 		KubernetesVersion: o.kubernetesVersion,
-		SecretsBundle:     machineconfig.PlaceholderSecrets(),
-		Patches:           patches,
-	})
-	if err != nil {
-		return composed{}, "", err
-	}
-	tokenized, err := machineconfig.Tokenize(cfg)
+	}, node, patches)
 	if err != nil {
 		return composed{}, "", err
 	}
 	return composed{name: name, machineConfig: tokenized, nodeYAML: nodeYAML}, node.Address, nil
-}
-
-// readPatches returns a node's patch files in file name order, the order
-// `talosctl gen config --config-patch` applies a list of patches in.
-func readPatches(dir string) ([][]byte, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("reading patches: %w", err)
-	}
-	var names []string
-	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".yaml") && e.Name() != machineconfig.NodeFile {
-			names = append(names, e.Name())
-		}
-	}
-	slices.Sort(names)
-	if len(names) == 0 {
-		return nil, errors.New("no patch files")
-	}
-	patches := make([][]byte, 0, len(names))
-	for _, n := range names {
-		b, err := os.ReadFile(filepath.Join(dir, n)) // #nosec G304 -- a file under the input directory
-		if err != nil {
-			return nil, fmt.Errorf("reading patch %s: %w", n, err)
-		}
-		patches = append(patches, b)
-	}
-	return patches, nil
 }
 
 func write(outputDir string, nodes []composed) error {

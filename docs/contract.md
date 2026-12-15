@@ -20,6 +20,31 @@ Under that path, each node has a directory of its own:
 ```
 
 The set of directories is the cluster's node set.
+
+### 1.1. The patch layout
+
+Instead of composed files, the path may hold the patches a renderer writes, with a `cluster.yaml` beside the node directories:
+
+```text
+<path>/
+├── cluster.yaml
+└── <node>/
+    ├── node.yaml
+    ├── 000-common-machine.yaml
+    └── 010-common-HostnameConfig.yaml
+```
+
+When `cluster.yaml` exists, the controller composes each node as `compose` does: Talos's base configuration for the node's role, then every `*.yaml` file other than `node.yaml` as a patch, in file name order, with the placeholder bundle, then tokenization.
+A node directory that holds a `machineconfig.yaml` as well is refused.
+
+| Field of `cluster.yaml` | Required | Meaning |
+| :--- | :--- | :--- |
+| `name` | yes | The cluster name. |
+| `endpoint` | yes | The Kubernetes API endpoint, `https://<vip>:6443`. |
+| `talosVersion` | yes | The Talos version contract the patches are written for, such as `v1.14`. |
+| `kubernetesVersion` | yes | The Kubernetes version the base configuration is generated for. |
+
+The result depends on the controller's Talos library as well as on Git; [decisions.md](decisions.md) entry 45 records what that means for a controller upgrade.
 A directory that appears adds a node; until its address answers, the node is reported as `AwaitingNode` and skipped.
 A directory that disappears removes the node from the set, and the controller leaves the node itself untouched.
 
@@ -74,7 +99,7 @@ The running cluster's keys then win over any in a composed configuration: changi
 
 ## 6. Producing the files
 
-There are three ways to produce the layout.
+There are four ways to produce the layout.
 
 1. **From patches.** `compose` reads one directory per node, holding `node.yaml` and Talos patch files applied in file name order, and writes the tokenized layout.
    It composes with a placeholder secrets bundle, so it needs no secret.
@@ -85,6 +110,8 @@ There are three ways to produce the layout.
             --talos-version v1.14 --kubernetes-version 1.34.1
     ```
 
+1. **As patches.** Write the patch layout of section 1.1 and let the controller compose it.
+   The repository then shows the patches, and `DiffOnly` shows what they change on each node.
 1. **From a running cluster.** Read each node's configuration with `talosctl get machineconfig v1alpha1 -o jsonpath={.spec}`, recover the bundle with `talosctl gen secrets --from-controlplane-config`, tokenize each configuration with `machineconfig.Tokenize`, and write `node.yaml` next to it.
    The end-to-end tests in `test/e2e` adopt their cluster this way.
 1. **From your own tooling.** `pkg/machineconfig` exports `Compose`, `Tokenize`, `Resolve` and `LoadDir` for programs that write or check the layout.

@@ -1143,6 +1143,26 @@ The inhibition follows the node's phase in status, so it ends when the node comp
 Operators add the inhibit rule to their Alertmanager configuration, and the target alerts need the node name in a label the rule can match; [metrics.md][metrics] section 6 shows the rule.
 A node the controller is not disrupting but that goes down at the same time is not inhibited.
 
+## 45. The controller composes a cluster's patches when Git holds them instead of composed files
+
+**Context.**
+The layout held one composed, tokenized `machineconfig.yaml` per node, so a step between the renderer and the controller had to run `compose` and commit its output.
+A renderer that already writes each node's patches in apply order, with a `node.yaml`, then needs a pipeline step of its own, owned by whoever runs that pipeline, before any configuration reaches a node.
+Composing needs no secret, is deterministic, and uses the same `pkg/machineconfig` code the controller already imports.
+
+**Decision.**
+A cluster's directory may hold the patch layout: a `cluster.yaml` with the cluster name, endpoint, Talos version contract and Kubernetes version, and per node a `node.yaml` and its patch files.
+When `cluster.yaml` is present, `LoadDir` composes each node from the placeholder bundle and tokenizes it, as `compose` does, and the controller goes on exactly as for the composed layout.
+The two layouts do not mix: a node directory with both patches and `machineconfig.yaml` is refused.
+`compose` and `LoadDir` share `ReadPatches` and `ComposeNode`, so the two cannot compose differently.
+This replaces the rule in [plan.md][plan] section 1.1 that the controller never composes.
+
+**Consequences.**
+Git holds what was reviewed, the patches, and the controller's `DiffOnly` status shows what they change per node and path.
+The composed result depends on the controller's Talos machinery library as well as on Git, so a controller release can change a node's desired configuration without a commit.
+The version contract in `cluster.yaml` keeps generation defaults fixed within a Talos minor version, the snapshot pins what a rollout composed, and every resulting change goes through the classifier and its gates like any other.
+A patch that does not compose or validate stalls the set with `InvalidConfiguration`, as an invalid `machineconfig.yaml` does.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [metrics]: metrics.md
