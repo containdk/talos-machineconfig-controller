@@ -1,10 +1,12 @@
 package diff
 
 import (
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -117,9 +119,64 @@ func Compare(desired, actual []byte) (Result, error) {
 		}
 	}
 
+	if sameTrustedRoots(want, have) {
+		for i := range changes {
+			if strings.HasPrefix(changes[i].Path, trustedRootsKind) {
+				changes[i].Class = Ignored
+			}
+		}
+	}
+
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 
 	return Result{Changes: changes}, nil
+}
+
+const trustedRootsKind = "TrustedRootsConfig"
+
+// sameTrustedRoots reports whether both sides trust the same certificates.
+// Talos writes one bundle from the certificates of every TrustedRootsConfig
+// document, so renaming, splitting or merging the documents leaves it
+// byte-identical in content. A change to the certificates themselves stays
+// Reboot: processes that loaded the bundle keep the old roots until they
+// restart.
+func sameTrustedRoots(want, have map[docKey]any) bool {
+	return slices.Equal(trustedRoots(want), trustedRoots(have))
+}
+
+// trustedRoots returns the certificates of every TrustedRootsConfig document,
+// as sorted DER, or as trimmed text for content that is not PEM.
+func trustedRoots(docs map[docKey]any) []string {
+	var out []string
+
+	for k, tree := range docs {
+		if k.kind != trustedRootsKind {
+			continue
+		}
+
+		m, _ := tree.(map[string]any)
+		rest, _ := m["certificates"].(string)
+
+		for {
+			var block *pem.Block
+
+			block, next := pem.Decode([]byte(rest))
+			if block == nil {
+				break
+			}
+
+			out = append(out, string(block.Bytes))
+			rest = string(next)
+		}
+
+		if trimmed := strings.TrimSpace(rest); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+
+	sort.Strings(out)
+
+	return out
 }
 
 // load decodes every document into a pruned generic tree. Validation is off:
