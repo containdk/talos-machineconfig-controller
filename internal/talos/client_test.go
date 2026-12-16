@@ -471,8 +471,12 @@ func TestUnhealthyServices(t *testing.T) {
 		svc("etcd", "Preparing", &machineapi.ServiceHealth{Unknown: true}),
 		svc("cri", "Failed", nil),
 		svc("trustd", "Running", nil),
+		svc("ext-zpool-creator", "Finished", &machineapi.ServiceHealth{Unknown: true}),
+		svc("ext-oneshot", "Finished", nil),
+		svc("ext-waiting", "Waiting", &machineapi.ServiceHealth{Unknown: true}),
+		svc("ext-skipped", "Skipped", nil),
 	})
 
-	assert.Equal(t, got, []string{"cri", "etcd", "kubelet", "trustd"})
+	assert.Equal(t, []string{"cri", "etcd", "ext-skipped", "ext-waiting", "kubelet", "trustd"}, got)
 	assert.Empty(t, unhealthyServices(nil))
 }

@@ -31,7 +31,7 @@ type NodeHealth struct {
 	Stage string
 	// Ready is the machine status readiness reported by Talos.
 	Ready bool
-	// UnhealthyServices lists services that are not running and healthy.
+	// UnhealthyServices lists services that are neither finished nor running and healthy.
 	UnhealthyServices []string
 }
 

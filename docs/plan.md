@@ -386,7 +386,7 @@ Decisions 38 and 39 record how.
 
 Built in:
 
-- Talos: API reachable, machine stage running, required services healthy, applied configuration matches.
+- Talos: API reachable, machine stage running, required services healthy (running with no failing health check, or finished, as a run-once service ends), applied configuration matches.
 - Kubernetes: API reachable, node Ready, no unexpected taints or pressure conditions.
 - Cluster: etcd members healthy and quorum intact, no earlier rollout node still unavailable, budget respected.
 
