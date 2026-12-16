@@ -581,9 +581,9 @@ func (c *client) BootID(ctx context.Context, node string) (string, error) {
 	return id, err
 }
 
-// Health reads MachineStatus and lists services that are not running, or
-// whose health check reports unhealthy. Services without a health check
-// report Unknown and count as healthy while running, as in talosctl.
+// Health reads MachineStatus and lists services that are neither running nor
+// finished, or whose health check reports unhealthy. Services without a health
+// check report Unknown and count as healthy while running, as in talosctl.
 func (c *client) Health(ctx context.Context, node string) (NodeHealth, error) {
 	var h NodeHealth
 
@@ -616,7 +616,15 @@ func unhealthyServices(svcs []*machineapi.ServiceInfo) []string {
 
 	for _, s := range svcs {
 		health := s.GetHealth()
-		if s.GetState() != "Running" || (!health.GetUnknown() && !health.GetHealthy()) {
+		switch s.GetState() {
+		case "Running":
+			if !health.GetUnknown() && !health.GetHealthy() {
+				out = append(out, s.GetId())
+			}
+		case "Finished":
+			// A run-once service, such as an extension that prepares storage
+			// at boot, ends here after a successful run and stays here.
+		default:
 			out = append(out, s.GetId())
 		}
 	}

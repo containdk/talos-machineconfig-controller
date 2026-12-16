@@ -1180,6 +1180,23 @@ A rename rolls out with the rest of the configuration on the live path, or alone
 Order and grouping of certificates are not compared: they do not change which roots a node trusts.
 Content that is not PEM is compared as trimmed text, so it never makes two different sets look equal.
 
+## 47. A service that finished counts as healthy
+
+**Context.**
+Talos health in the controller required every service to be `Running`, with a passing or no health check.
+A run-once service, such as a system extension that prepares storage at boot and exits, stays in state `Finished` after a successful run.
+Every node with such a service was then never healthy, so a live change could not pass verification: the try ran until its commit window closed, and the node reverted on its own and failed.
+
+**Decision.**
+A service in state `Finished` counts as healthy.
+A service that is `Running` counts as healthy unless its health check reports unhealthy, as before.
+Every other state, including `Failed`, `Waiting`, `Preparing` and `Skipped`, counts as unhealthy.
+
+**Consequences.**
+Nodes with run-once extension services can take live changes.
+A run-once service that failed still blocks verification, because Talos reports it as `Failed`.
+A long-running service that exits cleanly is not caught by this check, but Talos restarts a service whose restart policy asks for it, and that service is then not `Finished`.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [metrics]: metrics.md
