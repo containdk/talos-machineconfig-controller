@@ -319,9 +319,16 @@ func TestApplyUnhealthyContainerIsNotCommitted(t *testing.T) {
 		return wait(ctx, d, wake)
 	}
 
-	require.Error(t, Apply(t.Context(), f.o))
+	require.ErrorContains(t, Apply(t.Context(), f.o), "containers not healthy: web")
 	assert.NotContains(t, f.methods(), fake.MethodApply, "never committed")
 	assert.NotContains(t, string(f.node().Persisted), imageB)
+
+	// The way out that docs/oneshot.md section 3.1 describes.
+	f.desire(config("controlplane", oldInstaller, imageA, ""))
+	require.ErrorContains(t, Apply(t.Context(), f.o), "NodeFailed", "a corrected configuration waits")
+	require.NoError(t, f.talos.RevertTry(addr))
+	require.NoError(t, os.Rename(f.o.StateFile, f.o.StateFile+".failed"))
+	require.NoError(t, Apply(t.Context(), f.o))
 }
 
 // A run that dies between any two passes is continued by the next one, and
