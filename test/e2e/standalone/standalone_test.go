@@ -36,20 +36,25 @@ import (
 const (
 	repoRoot = "../../.."
 
-	// The upgrade crosses a minor version. Move talosTo to v1.15.0, with its
-	// installer digest, once that is released.
-	talosFrom = "v1.14.8"
-	talosTo   = "v1.15.0-rc.0"
+	talosFrom = "v1.14.7"
 
 	// The Image Factory's installer without extensions.
 	installer     = "factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba"
-	installerFrom = installer + ":" + talosFrom + "@sha256:7d226f055d7d7ef57d3334960fa770a0e88f385442c3c3bae2bca86b258c4b5d"
-	installerTo   = installer + ":" + talosTo + "@sha256:53d3b1b49c9a6f15607c87a9cf67b29719b5958489ddb943f878290824cad618"
+	installerFrom = installer + ":" + talosFrom + "@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81"
 
 	webImage = "docker.io/library/busybox:1.37"
 
 	exitAwaitingApproval = 3
 )
+
+// upgrades are the Talos releases the node can be upgraded to, with their
+// installer digests, by the value of E2E_TALOS. A step to 1.15 needs a build
+// with the 1.15 library, which make test-e2e-standalone arranges. Move it to
+// v1.15.0 once that is released.
+var upgrades = map[string]struct{ version, digest string }{
+	"1.14": {"v1.14.8", "sha256:7d226f055d7d7ef57d3334960fa770a0e88f385442c3c3bae2bca86b258c4b5d"},
+	"1.15": {"v1.15.0-rc.0", "sha256:53d3b1b49c9a6f15607c87a9cf67b29719b5958489ddb943f878290824cad618"},
+}
 
 // nodeConfig is the node's tokenized configuration: no cluster, and one
 // container that serves page on port 8080. A kernel started by kexec corrupted
@@ -91,12 +96,20 @@ network:
 
 type suite struct {
 	dir, binary string
-	vm          vm
-	bundle      []byte
-	talos       talos.Client
+	// talosTo and installerTo are the upgrade target.
+	talosTo, installerTo string
+	vm                   vm
+	bundle               []byte
+	talos                talos.Client
 }
 
 func TestStandalone(t *testing.T) {
+	target := os.Getenv("E2E_TALOS")
+	if target == "" {
+		target = "1.14"
+	}
+	to, ok := upgrades[target]
+	require.True(t, ok, "E2E_TALOS is %q; it takes 1.14 or 1.15", target)
 	dir := os.Getenv("E2E_WORKDIR")
 	if dir == "" {
 		dir = t.TempDir()
@@ -104,7 +117,8 @@ func TestStandalone(t *testing.T) {
 	dir, err := filepath.Abs(dir)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "config", "n1"), 0o750))
-	s := &suite{dir: dir, binary: filepath.Join(dir, "oneshot")}
+	s := &suite{dir: dir, binary: filepath.Join(dir, "oneshot"), talosTo: to.version, installerTo: installer + ":" + to.version + "@" + to.digest}
+	t.Logf("Talos %s, upgraded to %s", talosFrom, s.talosTo)
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", s.binary, "./cmd/oneshot")
 	build.Dir = repoRoot
 	out, err := build.CombinedOutput()
@@ -321,7 +335,7 @@ func (s *suite) badImage(t *testing.T) {
 
 func (s *suite) upgradeNeedsApproval(t *testing.T) {
 	boot := s.bootID(t)
-	s.desire(t, nodeConfig(installerTo, webImage, "two"))
+	s.desire(t, nodeConfig(s.installerTo, webImage, "two"))
 	_, code := s.oneshot(t, "apply")
 	require.Equal(t, exitAwaitingApproval, code)
 	assert.Equal(t, boot, s.bootID(t), "nothing rebooted")
@@ -339,11 +353,11 @@ func (s *suite) upgrade(t *testing.T) {
 
 	_, code = s.oneshot(t, "apply", "--approve", digest)
 	require.Zero(t, code)
-	assert.Equal(t, talosTo, s.version(t))
+	assert.Equal(t, s.talosTo, s.version(t))
 	assert.NotEqual(t, boot, s.bootID(t))
 	s.serves(t, "two")
 }
 
 func (s *suite) liveChangeAfterUpgrade(t *testing.T) {
-	s.live(t, nodeConfig(installerTo, webImage, "three"), "three")
+	s.live(t, nodeConfig(s.installerTo, webImage, "three"), "three")
 }

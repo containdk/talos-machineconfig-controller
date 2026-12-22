@@ -154,6 +154,15 @@ The job `Standalone` runs `make test-e2e-standalone` on the same triggers as the
 `make test-e2e-standalone` runs the `oneshot` command against one Talos node without Kubernetes, in `standalone/`.
 It shares nothing with the tests above: no controller, no Docker, no `talosctl` and no `kubectl`.
 
+It runs in two forms, and CI runs both:
+
+| Command | Upgrade | Talos library of the build |
+| :--- | :--- | :--- |
+| `make test-e2e-standalone` | v1.14.7 to v1.14.8 | 1.14, from `go.mod` |
+| `make test-e2e-standalone E2E_TALOS=1.15` | v1.14.7 to v1.15.0-rc.0 | v1.15.0-rc.0, from a copy of `go.mod` in `bin/e2e` |
+
+The second needs its own build, because the controller upgrades only to a release its library knows.
+
 The test boots one QEMU virtual machine on user networking, which needs no root, and removes it at the end.
 The machine takes 2 CPUs, 2 GiB of memory and up to 8 GB of disk, and its ports are forwarded to free ports on 127.0.0.1.
 It needs QEMU, KVM on Linux, and internet access for the installation media, the installers and the container image.
@@ -163,12 +172,12 @@ The container serves a page, which the test reads from the host after every chan
 
 | Step | Checks |
 | :--- | :--- |
-| Provision | The node installs Talos v1.14.8 and runs one busybox container, with no kubelet and no etcd. |
+| Provision | The node installs Talos v1.14.7 and runs one busybox container, with no kubelet and no etcd. |
 | In sync | `plan` finds nothing to apply. |
 | Live change | `apply` changes the container's arguments. The page changes, the change is persisted, and the boot ID stays. |
 | Image that does not exist | `apply` fails, names the container, and persists nothing. The node reverts the change by itself. With the state file moved away, as [oneshot.md](../../docs/oneshot.md) section 3.1 describes, the corrected configuration applies without a reboot. |
 | Upgrade without approval | `apply` exits with 3, and the node still runs the old version. |
-| Approved upgrade | The node boots v1.15.0-rc.0, and the container serves its page again. |
+| Approved upgrade | The node boots the new version, and the container serves its page again. |
 | In sync, and a live change on the new version | As above. |
 
 It does not use Docker, because Talos in a container has no boot ID and refuses a reboot, an upgrade and writes to META.
@@ -176,6 +185,7 @@ The controller needs the boot ID to commit a live change, and META to record an 
 
 | Variable | Default | Does |
 | :--- | :--- | :--- |
+| `E2E_TALOS` | `1.14` | The Talos release the node is upgraded to, `1.14` or `1.15`. |
 | `E2E_WORKDIR` | a temporary directory, removed after the run | Where the state, the logs and the node's secrets go. |
 | `E2E_CACHE` | `bin/e2e` | Where the installation media is kept between runs. |
 

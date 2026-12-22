@@ -22,8 +22,8 @@ import (
 
 // isoSHA256 pins the installation media of talosFrom, from its release.
 var isoSHA256 = map[string]string{
-	"amd64": "78a6ded30a72cad468edbe53d624c26a9eb64ebf72012f3b8077fd6b215d08bd",
-	"arm64": "7f96d728a9e37932a6f12ddeb677c9c6e36de34fa873ee754303a206c74422f6",
+	"amd64": "8f426aa9fca789a434b24bb64714cb53e8aa5b08d70e9c645554cac24972db4f",
+	"arm64": "55113c8746acd4a30a17e4eafe4c9517dee1d3e9e9d6eef29af7da88fecb97e5",
 }
 
 // vm is one QEMU machine on user networking, which needs no root and touches
