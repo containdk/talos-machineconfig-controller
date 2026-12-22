@@ -1248,7 +1248,24 @@ Kubernetes versions are read as before, without a suffix.
 **Consequences.**
 `machineconfig.TalosVersion` returns the suffix for a pre-release image, which other importers of the package see too.
 
-## 51. The oneshot command runs the reconciler over a state file
+## 51. Container state is read without its Go types
+
+**Context.**
+Talos runs containers without Kubernetes from 1.14, and officially from 1.15.
+The container resources differ between the two: 1.15 adds `ContainerStatus` and changes the types of others.
+The controller has to manage nodes of both, and moving its library to a release candidate for one type would tie every cluster to that release candidate.
+
+**Decision.**
+The Talos library stays on 1.14.
+The container resources are listed without decoding them into Go types, and the few fields the health check needs are read from their YAML.
+`ContainerStatus` is used when the node has it.
+The source also builds with the library of 1.15, so moving to it is a change of `go.mod` alone.
+
+**Consequences.**
+A renamed field in a later Talos release is not caught by the compiler.
+The container then reads as unhealthy, which stops a rollout rather than letting it through.
+
+## 52. The oneshot command runs the reconciler over a state file
 
 **Context.**
 A site with standalone Talos nodes may have no Kubernetes cluster to run the controller in.

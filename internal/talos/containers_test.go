@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/resource/meta"
+	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/cosi-project/runtime/pkg/state/impl/namespaced"
@@ -12,6 +14,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// statusSpec stands in for the ContainerStatus of Talos 1.15, which the
+// library of Talos 1.14 does not have.
+type statusSpec struct {
+	Health     string   `yaml:"health"`
+	WaitingFor []string `yaml:"waitingFor,omitempty"`
+}
+
+func (s statusSpec) DeepCopy() statusSpec { return s }
+
+type statusExtension struct{}
+
+func (statusExtension) ResourceDefinition() meta.ResourceDefinitionSpec {
+	return meta.ResourceDefinitionSpec{Type: containerStatusType, DefaultNamespace: containers.NamespaceName}
+}
 
 func containerState(t *testing.T, defs ...meta.ResourceDefinitionSpec) state.State {
 	t.Helper()
@@ -38,7 +55,7 @@ func addSpec(t *testing.T, st state.State, id string, phase containers.Container
 
 func TestUnhealthyContainers(t *testing.T) {
 	spec := containers.ContainerSpecExtension{}.ResourceDefinition()
-	status := containers.ContainerStatusExtension{}.ResourceDefinition()
+	status := statusExtension{}.ResourceDefinition()
 
 	t.Run("Talos without containers", func(t *testing.T) {
 		got, err := unhealthyContainers(t.Context(), containerState(t))
@@ -77,15 +94,15 @@ func TestUnhealthyContainers(t *testing.T) {
 	t.Run("ContainerStatus decides from Talos 1.15", func(t *testing.T) {
 		st := containerState(t, spec, status)
 
-		for id, s := range map[string]containers.ContainerStatusSpec{
-			"ok":       {Health: containers.ContainerHealthHealthy},
-			"degraded": {Health: containers.ContainerHealthDegraded},
-			"waiting":  {Health: containers.ContainerHealthHealthy, WaitingFor: []string{"container db"}},
+		for id, s := range map[string]statusSpec{
+			"ok":       {Health: "healthy"},
+			"degraded": {Health: "degraded"},
+			"waiting":  {Health: "healthy", WaitingFor: []string{"container db"}},
 		} {
 			addSpec(t, st, id, containers.ContainerImagePhaseReady)
 
-			cs := containers.NewContainerStatus(containers.NamespaceName, id)
-			*cs.TypedSpec() = s
+			cs := typed.NewResource[statusSpec, statusExtension](
+				resource.NewMetadata(containers.NamespaceName, containerStatusType, id, resource.VersionUndefined), s)
 			require.NoError(t, st.Create(t.Context(), cs))
 		}
 

@@ -23,8 +23,8 @@ import (
 const (
 	addr = "192.0.2.10"
 
-	oldInstaller = "registry.example/installer:v1.14.8@sha256:7d226f055d7d7ef57d3334960fa770a0e88f385442c3c3bae2bca86b258c4b5d"
-	newInstaller = "registry.example/installer:v1.15.0@sha256:53d3b1b49c9a6f15607c87a9cf67b29719b5958489ddb943f878290824cad618"
+	oldInstaller = "registry.example/installer:v1.14.7@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81"
+	newInstaller = "registry.example/installer:v1.14.8@sha256:7d226f055d7d7ef57d3334960fa770a0e88f385442c3c3bae2bca86b258c4b5d"
 )
 
 // config is a tokenized configuration without Kubernetes that runs image.
@@ -171,7 +171,7 @@ func (f *fixture) resolve(cfg string) []byte {
 func (f *fixture) addNode(addr, cfg string) {
 	f.t.Helper()
 	n := fake.HealthyNode(f.resolve(cfg))
-	n.Version = "v1.14.8"
+	n.Version = "v1.14.7"
 	f.talos.AddNode(addr, n)
 }
 
@@ -299,7 +299,7 @@ func TestApplyUpgrade(t *testing.T) {
 
 	require.NoError(t, Apply(t.Context(), f.o))
 	n := f.node()
-	assert.Equal(t, "v1.15.0", n.Version)
+	assert.Equal(t, "v1.14.8", n.Version)
 	assert.Contains(t, string(n.Persisted), imageB)
 	assert.Contains(t, f.methods(), fake.MethodUpgrade)
 }
