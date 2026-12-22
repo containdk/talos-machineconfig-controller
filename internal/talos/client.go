@@ -234,7 +234,7 @@ func (c *client) MaintenanceMode(ctx context.Context, node string) (bool, error)
 
 	defer tc.Close()
 
-	ms, err := safe.StateGetByID[*runtimeres.MachineStatus](ctx, tc.State(), runtimeres.MachineStatusID)
+	ms, err := safe.StateGetByID[*runtimeres.MachineStatus](ctx, tc.COSI, runtimeres.MachineStatusID)
 	if err != nil {
 		return false, wrapError(node, "probe maintenance mode", err)
 	}
@@ -262,7 +262,7 @@ func (c *client) readConfig(ctx context.Context, node, op string, id string) ([]
 	var out []byte
 
 	err := c.call(ctx, node, op, func(ctx context.Context, tc *talosclient.Client) error {
-		mc, err := safe.StateGetByID[*configres.MachineConfig](ctx, tc.State(), id)
+		mc, err := safe.StateGetByID[*configres.MachineConfig](ctx, tc.COSI, id)
 		if err != nil {
 			if id == configres.PersistentID {
 				return notPersisted(err)
@@ -387,7 +387,7 @@ var systemContainerd = &common.ContainerdInstance{
 // to report the pulled name.
 func (c *client) PullImage(ctx context.Context, node, image string) error {
 	return c.call(ctx, node, "pull image", func(ctx context.Context, tc *talosclient.Client) error {
-		stream, err := tc.ImageService().Pull(ctx, &machineapi.ImageServicePullRequest{
+		stream, err := tc.ImageClient.Pull(ctx, &machineapi.ImageServicePullRequest{
 			Containerd: systemContainerd,
 			ImageRef:   image,
 		})
@@ -428,7 +428,7 @@ func pullResult(recv func() (*machineapi.ImageServicePullResponse, error), repor
 // 1.14, without its reboot.
 func (c *client) Upgrade(ctx context.Context, node, image string) error {
 	return c.call(ctx, node, "upgrade", func(ctx context.Context, tc *talosclient.Client) error {
-		stream, err := tc.LifecycleService().Upgrade(ctx, &machineapi.LifecycleServiceUpgradeRequest{
+		stream, err := tc.LifecycleClient.Upgrade(ctx, &machineapi.LifecycleServiceUpgradeRequest{
 			Containerd: systemContainerd,
 			Source:     &machineapi.InstallArtifactsSource{ImageName: image},
 		})
@@ -493,7 +493,7 @@ func (c *client) MetaValue(ctx context.Context, node string, key uint8) (string,
 	)
 
 	err := c.call(ctx, node, "read meta key", func(ctx context.Context, tc *talosclient.Client) error {
-		r, err := safe.StateGetByID[*runtimeres.MetaKey](ctx, tc.State(), runtimeres.MetaKeyTagToID(key))
+		r, err := safe.StateGetByID[*runtimeres.MetaKey](ctx, tc.COSI, runtimeres.MetaKeyTagToID(key))
 		if err != nil {
 			if state.IsNotFoundError(err) {
 				return nil
@@ -565,7 +565,7 @@ func (c *client) BootID(ctx context.Context, node string) (string, error) {
 	var id string
 
 	err := c.call(ctx, node, "read boot id", func(ctx context.Context, tc *talosclient.Client) error {
-		r, err := safe.StateGetByID[*runtimeres.BootID](ctx, tc.State(), runtimeres.BootIDID)
+		r, err := safe.StateGetByID[*runtimeres.BootID](ctx, tc.COSI, runtimeres.BootIDID)
 		if err != nil {
 			return err
 		}
@@ -588,7 +588,7 @@ func (c *client) Health(ctx context.Context, node string) (NodeHealth, error) {
 	var h NodeHealth
 
 	err := c.call(ctx, node, "read health", func(ctx context.Context, tc *talosclient.Client) error {
-		ms, err := safe.StateGetByID[*runtimeres.MachineStatus](ctx, tc.State(), runtimeres.MachineStatusID)
+		ms, err := safe.StateGetByID[*runtimeres.MachineStatus](ctx, tc.COSI, runtimeres.MachineStatusID)
 		if err != nil {
 			return err
 		}
@@ -606,7 +606,7 @@ func (c *client) Health(ctx context.Context, node string) (NodeHealth, error) {
 			h.Kubernetes = h.Kubernetes || runsKubernetes(m.GetServices())
 		}
 
-		h.UnhealthyContainers, err = unhealthyContainers(ctx, tc.State())
+		h.UnhealthyContainers, err = unhealthyContainers(ctx, tc.COSI)
 
 		return err
 	})
