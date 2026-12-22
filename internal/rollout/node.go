@@ -3,11 +3,11 @@ package rollout
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/containdk/talos-machineconfig-controller/api/v1alpha1"
 )
@@ -287,7 +287,7 @@ func (d *decider) issue(n *v1alpha1.NodeStatus, t ActionType) {
 		}
 	case ActionReboot:
 		n.RebootCount++
-		a.ForfeitEtcd = isControlPlane(n, obs) && d.in.Cluster.EtcdMembers > 1
+		a.ForfeitEtcd = d.controlPlane(n, obs) && d.in.Cluster.EtcdMembers > 1
 	}
 	d.actions = append(d.actions, a)
 }
@@ -303,10 +303,14 @@ const msgCommitWindowClosed = "the commit window of the try closed before the co
 
 // held returns why nothing new may start on the cluster, or "".
 func (d *decider) held() string {
-	if len(d.in.Cluster.Holds) == 0 {
+	holds := d.in.Cluster.Holds
+	if msg := d.kubernetesFound(); msg != "" {
+		holds = append([]string{msg}, holds...)
+	}
+	if len(holds) == 0 {
 		return ""
 	}
-	return "held: " + strings.Join(d.in.Cluster.Holds, "; ")
+	return "held: " + strings.Join(holds, "; ")
 }
 
 type versionPlanKind int
@@ -355,31 +359,30 @@ func (d *decider) desiredNode(name string) DesiredNode {
 	return DesiredNode{}
 }
 
-// compareVersions orders two vX.Y.Z versions numerically. It reports false
-// when either does not parse.
+// compareVersions orders two versions, a pre-release before its release. It
+// reports false when either does not parse.
 func compareVersions(a, b string) (int, bool) {
-	pa, oka := parseVersion(a)
-	pb, okb := parseVersion(b)
-	if !oka || !okb {
+	va, erra := version.ParseSemantic(a)
+	vb, errb := version.ParseSemantic(b)
+	if erra != nil || errb != nil {
 		return 0, false
 	}
-	return slices.Compare(pa, pb), true
+	switch {
+	case va.LessThan(vb):
+		return -1, true
+	case vb.LessThan(va):
+		return 1, true
+	}
+	return 0, true
 }
 
+// parseVersion returns the major, minor and patch numbers of a version.
 func parseVersion(v string) ([]int, bool) {
-	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
-	if len(parts) != 3 {
+	p, err := version.ParseSemantic(v)
+	if err != nil {
 		return nil, false
 	}
-	out := make([]int, 0, 3)
-	for _, p := range parts {
-		x, err := strconv.Atoi(p)
-		if err != nil || x < 0 {
-			return nil, false
-		}
-		out = append(out, x)
-	}
-	return out, true
+	return []int{int(p.Major()), int(p.Minor()), int(p.Patch())}, true
 }
 
 // retry re-issues an idempotent action whose last attempt failed or was never
@@ -486,7 +489,12 @@ func (d *decider) committing(n *v1alpha1.NodeStatus) bool {
 	return d.retry(n, ActionCommit, "commit")
 }
 
+// toDraining starts the disruption of a node whose gates have passed. A node
+// without Kubernetes has nothing to cordon or drain and goes straight on.
 func (d *decider) toDraining(n *v1alpha1.NodeStatus, obs Observation) bool {
+	if d.in.Cluster.NoKubernetes {
+		return d.drained(n)
+	}
 	d.setPhase(n, v1alpha1.NodeDraining)
 	// Kept true across a resume: the controller cordoned it in an earlier pass.
 	n.CordonedByController = n.CordonedByController || !obs.Unschedulable
@@ -565,6 +573,12 @@ func (d *decider) draining(n *v1alpha1.NodeStatus) bool {
 		d.requeue = requeueFast
 		return false
 	}
+	return d.drained(n)
+}
+
+// drained changes what a node out of service boots next: it installs the
+// Talos upgrade or stages the configuration.
+func (d *decider) drained(n *v1alpha1.NodeStatus) bool {
 	if u := n.Upgrade; u != nil && !u.Done {
 		d.setPhase(n, v1alpha1.NodeUpgrading)
 		return d.upgrading(n)
@@ -616,7 +630,7 @@ func (d *decider) rebootStaged(n *v1alpha1.NodeStatus, obs Observation, what, in
 		d.requeue = requeueSlow
 		return false
 	}
-	if !obs.Unschedulable {
+	if !obs.Unschedulable && !d.in.Cluster.NoKubernetes {
 		// Uncordoned meanwhile: pods may have landed on it again.
 		d.event(true, ReasonNodeDraining, fmt.Sprintf("node %s was uncordoned while %s; draining it again", n.Name, what))
 		return d.toDraining(n, obs)
@@ -726,7 +740,7 @@ func (d *decider) recovering(n *v1alpha1.NodeStatus) bool {
 		return d.recoverUpgrade(n)
 	}
 	obs, ok := d.reachable(n)
-	if ok && obs.InSync && obs.TalosHealthy && obs.KubeReady {
+	if ok && obs.InSync && obs.TalosHealthy && d.kubeReady(obs) {
 		d.toVerifying(n)
 		return true
 	}
@@ -739,8 +753,8 @@ func (d *decider) recovering(n *v1alpha1.NodeStatus) bool {
 	switch {
 	case !ok:
 	case !obs.TalosHealthy:
-		why = "Talos services not healthy"
-	case !obs.KubeReady:
+		why = talosProblem(obs)
+	case !d.kubeReady(obs):
 		why = "Kubernetes node not Ready"
 	}
 	if d.since(n.PhaseStartTime) >= d.t.healthTimeout {
@@ -802,6 +816,15 @@ func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 	return d.complete(n)
 }
 
+// talosProblem says why a node that answers is not healthy. It names the
+// containers, since a mistake in one is the operator's to fix.
+func talosProblem(obs Observation) string {
+	if len(obs.UnhealthyContainers) > 0 {
+		return "containers not healthy: " + strings.Join(obs.UnhealthyContainers, ", ")
+	}
+	return "Talos services not healthy"
+}
+
 func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) string {
 	switch {
 	case !seen || !obs.TalosReachable:
@@ -809,14 +832,14 @@ func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) 
 	case !obs.InSync:
 		return "active configuration differs from the desired one"
 	case !obs.TalosHealthy:
-		return "Talos services not healthy"
-	case !obs.KubeReady:
+		return talosProblem(obs)
+	case !d.kubeReady(obs):
 		return "Kubernetes node not Ready"
 	case !d.in.Cluster.ChecksPassing:
 		return "health checks failing: " + d.in.Cluster.ChecksMessage
-	case isControlPlane(n, obs) && !obs.EtcdHealthy:
+	case d.controlPlane(n, obs) && !obs.EtcdHealthy:
 		return "etcd member not healthy"
-	case isControlPlane(n, obs) && !obs.APIServerReady:
+	case d.controlPlane(n, obs) && !obs.APIServerReady:
 		return "kube-apiserver not ready on the node"
 	case d.kubeStep() != "":
 		return d.stepLag(n, obs)
@@ -1010,7 +1033,7 @@ func (d *decider) gates(n *v1alpha1.NodeStatus, obs Observation, handover bool) 
 	if g, ok := d.ownNodeGate(n, handover); ok {
 		return g
 	}
-	if isControlPlane(n, obs) {
+	if d.controlPlane(n, obs) {
 		switch d.in.Cluster.EtcdMembers {
 		case 0:
 			return gate{kind: gateWait, msg: "waiting for etcd membership to be observed"}
@@ -1066,7 +1089,11 @@ func (d *decider) commonGates(n *v1alpha1.NodeStatus, obs Observation, disruptiv
 			len(others), budget, strings.Join(others, ", "))
 	}
 
-	member := isControlPlane(n, obs)
+	if c.NoKubernetes {
+		return ""
+	}
+
+	member := d.controlPlane(n, obs)
 	if !member && !disruptive {
 		return ""
 	}

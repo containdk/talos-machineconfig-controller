@@ -114,7 +114,9 @@ image: example/other:v9.9.9
 }
 
 func TestReadKubernetesVersionsOfComposed(t *testing.T) {
-	want := "v" + strings.TrimPrefix(testKubernetesVersion, "v")
+	// A Kubernetes version is read without its pre-release suffix.
+	release, _, _ := strings.Cut(strings.TrimPrefix(testKubernetesVersion, "v"), "-")
+	want := "v" + release
 	t.Run("control plane", func(t *testing.T) {
 		composed, err := Compose(composeOpts(RoleControlPlane, "v1.14", testRealBundle(t), testPatchesResolved(t)))
 		require.NoError(t, err)

@@ -30,7 +30,7 @@ func TestTalosStepProblem(t *testing.T) {
 		{name: "skips one minor", have: "v1.14.7", want: "v1.16.0", wantMessage: "which skips Talos 1.15; upgrade through each minor release"},
 		{name: "skips two minors", have: "v1.12.3", want: "v1.15.1", wantMessage: "which skips Talos 1.13, 1.14;"},
 		{name: "skip allowed by Talos's own matrix", have: "v1.12.0", want: "v1.14.0", wantMessage: "which skips Talos 1.13;"},
-		{name: "next minor unknown to the matrix", have: "v1.14.7", want: "v1.15.0", wantMessage: "does not know; upgrade the controller first"},
+		{name: "next minor unknown to the matrix", have: "v1.15.0", want: "v1.16.0", wantMessage: "does not know; upgrade the controller first"},
 		{name: "next major unknown to the matrix", have: "v1.14.7", want: "v2.0.0", wantMessage: "does not know"},
 	}
 	for _, tt := range tests {
@@ -157,7 +157,7 @@ func TestKubernetesSupportWithoutUpgrade(t *testing.T) {
 			desiredTalos: talosTo, nodeTalos: talosTo, kubelet: "v1.38.0",
 			wantPaused: true, wantMessage: []string{"kubelet v1.38.0"},
 		},
-		{name: "Talos release unknown to the matrix holds nothing", desiredTalos: "v1.15.0", nodeTalos: "v1.15.0", kubelet: "v1.38.0"},
+		{name: "Talos release unknown to the matrix holds nothing", desiredTalos: "v1.16.0", nodeTalos: "v1.16.0", kubelet: "v1.38.0"},
 		{name: "Talos version unknown holds nothing", kubelet: "v1.38.0"},
 	}
 	for _, tt := range tests {

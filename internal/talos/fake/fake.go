@@ -585,7 +585,7 @@ func (c *client) PullImage(ctx context.Context, node, image string) error {
 	return nil
 }
 
-var imageTag = regexp.MustCompile(`:(v\d+\.\d+\.\d+)`)
+var imageTag = regexp.MustCompile(`:(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)`)
 
 func (c *client) Upgrade(ctx context.Context, node, image string) error {
 	c.f.mu.Lock()

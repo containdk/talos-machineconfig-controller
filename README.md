@@ -58,12 +58,13 @@ per-node Talos patches ─> compose (or any tool that writes the same layout)
 
 [docs/architecture.md][architecture] describes the components and the reconcile flow.
 [docs/contract.md][contract] describes the layout in Git and the cluster Secret.
+[docs/standalone.md][standalone] describes Talos nodes that run containers without Kubernetes.
 
 ## 4. API
 
 Two namespaced kinds in `talos.netic.dk/v1alpha1`:
 
-- `TalosCluster` says how to reach one Talos cluster: the `talosconfig` Secret, an optional kubeconfig Secret for a remote cluster, the Secret that resolves tokens, and a disruption budget.
+- `TalosCluster` says how to reach one Talos cluster: the `talosconfig` Secret, an optional kubeconfig Secret for a remote cluster, whether its nodes run Kubernetes at all, the Secret that resolves tokens, and a disruption budget.
 - `MachineConfigSet` points one `TalosCluster` at a path in a Flux source and sets the rollout policy: `DiffOnly` or `Reconcile`, the drain, health checks, the reboot approval, and who upgrades Talos.
 
 `spec.rollout.talosUpgrade` decides who upgrades Talos when Git names another version than a node runs.
@@ -172,4 +173,5 @@ Apache License 2.0, see [LICENSE][licence].
 [samples]: config/samples/
 [security]: docs/security.md
 [security-policy]: SECURITY.md
+[standalone]: docs/standalone.md
 [tuppr]: https://github.com/home-operations/tuppr

@@ -137,10 +137,13 @@ func (s *fakeSnapshots) Delete(_ context.Context, namespace, name string) error 
 // apply persisted only, a no-reboot apply both, and a reboot activates
 // persisted. A nil persisted slot is a node in maintenance mode.
 type fakeTalosNode struct {
-	active      []byte
-	persisted   []byte
-	bootID      string
-	unreachable bool
+	// kubernetes makes the node list a kubelet service.
+	kubernetes          bool
+	unhealthyContainers []string
+	active              []byte
+	persisted           []byte
+	bootID              string
+	unreachable         bool
 	// maintenance is a node in Talos maintenance mode: every authenticated
 	// call fails as the TLS handshake with the cluster's credentials does.
 	maintenance bool
@@ -207,6 +210,10 @@ func fakeKubernetesVersions(resolved []byte) (machineconfig.KubernetesVersions, 
 }
 
 // syncedNode is a reachable node running cfg in both slots.
+func (n *fakeTalosNode) health() talos.NodeHealth {
+	return talos.NodeHealth{Stage: "running", Ready: true, Kubernetes: n.kubernetes, UnhealthyContainers: n.unhealthyContainers}
+}
+
 func syncedNode(cfg, bootID string) *fakeTalosNode {
 	n := &fakeTalosNode{bootID: bootID}
 	n.set([]byte(cfg))
@@ -577,7 +584,7 @@ func (c *fakeTalosClient) Health(_ context.Context, addr string) (talos.NodeHeal
 	if _, err := c.node(addr); err != nil {
 		return talos.NodeHealth{}, err
 	}
-	return talos.NodeHealth{Stage: "running", Ready: true}, nil
+	return c.f.nodes[addr].health(), nil
 }
 
 func (c *fakeTalosClient) EtcdMembers(_ context.Context, addr string) ([]talos.EtcdMember, error) {

@@ -603,12 +603,21 @@ func (c *client) Health(ctx context.Context, node string) (NodeHealth, error) {
 
 		for _, m := range resp.GetMessages() {
 			h.UnhealthyServices = append(h.UnhealthyServices, unhealthyServices(m.GetServices())...)
+			h.Kubernetes = h.Kubernetes || runsKubernetes(m.GetServices())
 		}
 
-		return nil
+		h.UnhealthyContainers, err = unhealthyContainers(ctx, tc.COSI)
+
+		return err
 	})
 
 	return h, err
+}
+
+func runsKubernetes(svcs []*machineapi.ServiceInfo) bool {
+	return slices.ContainsFunc(svcs, func(s *machineapi.ServiceInfo) bool {
+		return s.GetId() == "kubelet" || s.GetId() == "etcd"
+	})
 }
 
 func unhealthyServices(svcs []*machineapi.ServiceInfo) []string {

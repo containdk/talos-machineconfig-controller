@@ -77,6 +77,18 @@ spec:
                 required:
                 - name
                 type: object
+              kubernetes:
+                default: Enabled
+                description: |-
+                  Kubernetes says whether the nodes run Kubernetes. With None the controller
+                  calls no Kubernetes API for the cluster, neither cordons nor drains, checks
+                  no etcd member, and takes node health from the Talos API alone: the
+                  services and the containers Talos runs. It holds every change while a node
+                  turns out to run the kubelet or etcd.
+                enum:
+                - Enabled
+                - None
+                type: string
               secretsSecretRef:
                 description: |-
                   SecretsSecretRef names a Secret whose keys resolve the tokens in the machine
@@ -111,6 +123,9 @@ spec:
             - secretsSecretRef
             - talosconfigSecretRef
             type: object
+            x-kubernetes-validations:
+            - message: kubeconfigSecretRef cannot be set when kubernetes is None
+              rule: '!(has(self.kubernetes) && self.kubernetes == ''None'' && has(self.kubeconfigSecretRef))'
           status:
             description: TalosClusterStatus reports connectivity to the cluster.
             properties:

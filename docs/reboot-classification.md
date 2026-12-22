@@ -95,6 +95,8 @@ Exceptions under a live prefix, classified `Reboot`:
 | `OOMConfig` | `runtime/oom.go` reads the trigger on each change. |
 | `EtcFileConfig` | `files/etc_file_config.go` renders into `/etc` through `files/etcfile.go`. |
 | `RegistryMirrorConfig`, `RegistryAuthConfig`, `RegistryTLSConfig`, `CRICustomizationConfig`, `CRIBaseRuntimeSpecConfig` | As for `machine.registries`: `cri/service.go` restarts the CRI when its configuration changes. |
+| `ContainerConfig` | `containers/config.go` turns each document into a `ContainerSpec` on every configuration change; `containers/instance.go` replaces the instance when what it runs changes, and `containers/runtime.go` stops and starts it. Checked in Talos v1.14.8 and v1.15.0-rc.0. |
+| `InlineDataVolumeConfig` | `files/inline_data_volume.go` renders the files again on every configuration change. New in Talos 1.15, checked in v1.15.0-rc.0. |
 | `DiscoveryServiceConfig` | `cluster/config.go`. |
 | `KubeletConfig`, `KubeCredentialProviderConfig` | `k8s/kubelet_config.go` and the kubelet restart in `k8s/kubelet_service.go`. |
 | `KubeAPIServerConfig`, `KubeControllerManagerConfig`, `KubeSchedulerConfig`, `KubeAdmissionControlConfig`, `KubeAuditPolicyConfig`, `KubeAuthenticationConfig`, `KubeAuthorizerConfig` | `k8s/control_plane.go` and the static pods in `k8s/control_plane_static_pod.go`. |
@@ -121,7 +123,7 @@ Uncertain: plausibly reconciled at runtime, but not traced far enough to classif
 - `machine.env`, `EnvironmentConfig`: `runtime/environment.go` updates a resource, but services read the environment when they start.
 - `TrustedRootsConfig`: `secrets/trusted_roots.go` rewrites the bundle, but processes that loaded it earlier keep the old roots. A change that keeps the same certificates is `Ignored`, section 4.
 - `machine.features.rbac`, `machine.features.apidCheckExtKeyUsage`, `machine.features.diskQuotaSupport`, `machine.features.imageCache`, `ImageCacheConfig`.
-- `BGPInstanceConfig` (`network/bgp_instance_config.go`), `SideroLinkConfig` (`siderolink/config.go`), `PCIDriverRebindConfig` (`hardware/pci_driver_rebind_config.go`), `ContainerConfig` (`containers/config.go`), `SecurityProfileConfig`, `ImageVerificationConfig`, `FilesystemScrubConfig`, `FilesystemTrimConfig`.
+- `BGPInstanceConfig` (`network/bgp_instance_config.go`), `SideroLinkConfig` (`siderolink/config.go`), `PCIDriverRebindConfig` (`hardware/pci_driver_rebind_config.go`), `SecurityProfileConfig`, `ImageVerificationConfig`, `FilesystemScrubConfig`, `FilesystemTrimConfig`.
 - `machine.kubelet.skipNodeRegistration`, `KubeNodeConfig/skipNodeRegistration`.
 - `persist`.
 - `cluster.adminKubeconfig`: read only when an admin kubeconfig is generated, so it is probably `Ignored`.
