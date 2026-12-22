@@ -234,7 +234,7 @@ func (d *decider) recoverUpgrade(n *v1alpha1.NodeStatus) bool {
 	switch {
 	case !ok:
 	case !obs.TalosHealthy:
-		why = "Talos services not healthy"
+		why = talosProblem(obs)
 	case obs.TalosVersion == "":
 		why = "Talos version unknown"
 	case !d.kubeReady(obs):

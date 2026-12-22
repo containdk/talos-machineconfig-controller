@@ -60,6 +60,8 @@ A container is healthy when all of these hold:
 
 The image is checked separately because Talos keeps the old instance running while it pulls a changed image.
 A change to an image that does not exist therefore fails verification, is never committed, and the node reverts it when the try ends.
+The rollout then stops with `NodeFailed` and names the container.
+Like every rollout with a failed node, it is not replaced by a newer revision, [decisions.md][decisions] entry 34, and a resume tries the same configuration again.
 
 A `healthCheck` in the `ContainerConfig` makes this check stronger, since a container without one is healthy as soon as it runs.
 It needs Talos 1.15.
@@ -73,4 +75,5 @@ Changing what a container runs replaces the running container, so expect a short
 Volume documents such as `UserVolumeConfig` still need a reboot.
 
 [contract]: contract.md
+[decisions]: decisions.md
 [reboot-classification]: reboot-classification.md

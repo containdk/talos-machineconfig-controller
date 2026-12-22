@@ -247,6 +247,7 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	} else {
 		o.TalosHealthy = h.Stage == "running" && h.Ready && len(h.UnhealthyServices) == 0 && len(h.UnhealthyContainers) == 0
 		o.KubernetesAbsent = !h.Kubernetes
+		o.UnhealthyContainers = h.UnhealthyContainers
 		if len(h.UnhealthyContainers) > 0 {
 			notes = append(notes, "containers not healthy: "+strings.Join(h.UnhealthyContainers, ", "))
 		}

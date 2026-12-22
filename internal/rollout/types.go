@@ -99,6 +99,8 @@ type Observation struct {
 	// TalosHealthy is true when the stage is running and all services and all
 	// containers Talos runs are healthy.
 	TalosHealthy bool
+	// UnhealthyContainers names the containers TalosHealthy is false for.
+	UnhealthyContainers []string
 	// KubernetesAbsent is true when the node's service list was read and holds
 	// neither the kubelet nor etcd. Only read with ClusterObservation.NoKubernetes.
 	KubernetesAbsent bool

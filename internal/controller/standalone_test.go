@@ -41,6 +41,7 @@ func TestStandaloneObservation(t *testing.T) {
 	assert.True(t, in.Nodes["cp1"].TalosHealthy)
 	assert.True(t, in.Nodes["cp1"].KubernetesAbsent)
 	assert.False(t, in.Nodes["w1"].TalosHealthy)
+	assert.Equal(t, []string{"web"}, in.Nodes["w1"].UnhealthyContainers)
 }
 
 func TestStandaloneCELChecksNeverPass(t *testing.T) {
