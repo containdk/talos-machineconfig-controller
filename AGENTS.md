@@ -69,6 +69,7 @@ Do not name internal issues, sites or people in a comment.
 - Use `github.com/stretchr/testify/assert` and `require`. Pass the expected value before the actual one, and compare a nil slice or map with `assert.Nil` or `assert.Empty`, because `Equal` compares types strictly. Use `require` when the test cannot go on after a failed check.
 - Run `make test`. It runs every package with `-race` against envtest for Kubernetes 1.37.
 - Run `make test-e2e` after a change to how the controller talks to Talos or Kubernetes. envtest runs as cluster admin and fakes Talos, so RBAC, cache scope and real Talos behaviour show up only there. `test/e2e/README.md` covers the Docker and QEMU provisioners.
+- Run `make test-e2e-standalone` after a change to `oneshot` or to how nodes without Kubernetes are handled.
 - Test `rollout.Decide` with table-driven unit tests. It needs no fakes.
 - Use envtest for CRD validation, reconciliation, conditions, watches and leases.
 - Use fake Talos and Kubernetes clients for timeouts, partial failures, restarts and revision changes during a rollout.

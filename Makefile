@@ -70,6 +70,10 @@ test-e2e: ## Run the end-to-end tests against a disposable Talos cluster.
 	go test -c -tags e2e -o bin/e2e.test ./test/e2e
 	cd test/e2e && $(E2E_SUDO) env $(E2E_ENV) ../../bin/e2e.test -test.v -test.count=1 -test.timeout=$(E2E_TIMEOUT)
 
+.PHONY: test-e2e-standalone
+test-e2e-standalone: ## Run oneshot against one Talos VM without Kubernetes. Needs QEMU, not root.
+	go test -tags e2e -count=1 -v -timeout=30m ./test/e2e/standalone
+
 .PHONY: test-e2e-clean
 test-e2e-clean: ## Remove the clusters, VMs, containers and work directories e2e runs left behind. DRY_RUN=1 lists them.
 	sudo env PATH="$$PATH" DRY_RUN=$(DRY_RUN) FORCE=$(FORCE) TMPDIR="$$TMPDIR" hack/e2e-clean.sh
