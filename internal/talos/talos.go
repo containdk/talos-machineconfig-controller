@@ -33,6 +33,12 @@ type NodeHealth struct {
 	Ready bool
 	// UnhealthyServices lists services that are neither finished nor running and healthy.
 	UnhealthyServices []string
+	// UnhealthyContainers lists the containers declared by ContainerConfig
+	// documents that do not run as declared: one not running, one failing its
+	// health check, or one whose current image is not pulled.
+	UnhealthyContainers []string
+	// Kubernetes is true when the node has a kubelet or an etcd service.
+	Kubernetes bool
 }
 
 // EtcdMember is one etcd member as listed by a control-plane node.

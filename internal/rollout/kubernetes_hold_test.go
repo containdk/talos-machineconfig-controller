@@ -250,7 +250,7 @@ func TestCompareVersions(t *testing.T) {
 		{a: "v2.0.0", b: "v1.99.99", want: 1, ok: true},
 		{a: "v1.35", b: "v1.35.0"},
 		{a: "v1.35.0", b: "latest"},
-		{a: "v1.35.0-rc.1", b: "v1.35.0"},
+		{a: "v1.35.0-rc.1", b: "v1.35.0", want: -1, ok: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.a+" "+tt.b, func(t *testing.T) {

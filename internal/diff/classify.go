@@ -83,12 +83,14 @@ var table = map[string]Class{
 	"WireguardConfig":            Live,
 
 	// Runtime, files and CRI documents.
+	"ContainerConfig":          Live,
 	"CRIBaseRuntimeSpecConfig": Live,
 	"CRICustomizationConfig":   Live,
 	"EtcFileConfig":            Live,
 	"EventSinkConfig":          Live,
 	"ExtensionServiceConfig":   Live,
 	"KmsgLogConfig":            Live,
+	"InlineDataVolumeConfig":   Live,
 	"OOMConfig":                Live,
 	"RegistryAuthConfig":       Live,
 	"RegistryMirrorConfig":     Live,
@@ -153,8 +155,11 @@ var installerImages = map[string]string{
 }
 
 // versionTag matches the leading vX.Y.Z of an image tag, as
-// machineconfig.TalosVersion reads it.
+// machineconfig.ReadKubernetesVersions reads it.
 var versionTag = regexp.MustCompile(`:v(\d+\.\d+\.\d+)`)
+
+// talosTag also keeps a pre-release suffix, as machineconfig.TalosVersion does.
+var talosTag = regexp.MustCompile(`:v(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)`)
 
 // kubernetesImages are the paths of the Kubernetes component images, by
 // document kind. Talos 1.14 takes each from the v1alpha1 document or from the
@@ -179,7 +184,11 @@ var kubernetesImages = map[string][]string{
 // the class of its prefix.
 func classifyValue(kind, path string, want, have any) Class {
 	class := classify(kind, path)
-	w, h := imageVersion(valueAt(want, path)), imageVersion(valueAt(have, path))
+	tag := versionTag
+	if installerImages[kind] == path {
+		tag = talosTag
+	}
+	w, h := imageVersion(tag, valueAt(want, path)), imageVersion(tag, valueAt(have, path))
 	switch {
 	case installerImages[kind] == path:
 		if w != "" && w != h {
@@ -195,12 +204,12 @@ func classifyValue(kind, path string, want, have any) Class {
 	return class
 }
 
-func imageVersion(v any) string {
+func imageVersion(tag *regexp.Regexp, v any) string {
 	s, ok := v.(string)
 	if !ok {
 		return ""
 	}
-	m := versionTag.FindStringSubmatch(s)
+	m := tag.FindStringSubmatch(s)
 	if m == nil {
 		return ""
 	}

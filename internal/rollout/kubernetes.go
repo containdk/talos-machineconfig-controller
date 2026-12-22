@@ -380,7 +380,7 @@ func (d *decider) skewGuard(n *v1alpha1.NodeStatus) string {
 		// A control plane in maintenance mode runs no API server, like one
 		// not yet installed. A held control plane is not skipped: while it
 		// runs an older API server, nothing may move past it.
-		if !isControlPlane(m, obs) || m.Phase == v1alpha1.NodeAwaitingNode || m.Phase == v1alpha1.NodeMaintenance {
+		if !d.controlPlane(m, obs) || m.Phase == v1alpha1.NodeAwaitingNode || m.Phase == v1alpha1.NodeMaintenance {
 			continue
 		}
 		switch c, ok := compareVersions(obs.APIServerVersion, want); {
@@ -410,7 +410,7 @@ func (d *decider) stepLag(n *v1alpha1.NodeStatus, obs Observation) string {
 		switch {
 		case cv.Component == ComponentKubelet:
 			running = obs.KubeletVersion
-		case cv.Component == ComponentAPIServer && isControlPlane(n, obs):
+		case cv.Component == ComponentAPIServer && d.controlPlane(n, obs):
 			running = obs.APIServerVersion
 		default:
 			continue

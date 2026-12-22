@@ -68,18 +68,19 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 	tcl = r.Metrics.instrumentTalos(tcl, tc.Name)
 	obs.Talos = tcl
 
-	kc, err := r.clients.kubeCluster(ctx, r.Kubernetes, tcKey, creds)
-	if err != nil {
-		log.Error(err, "building Kubernetes client", "cluster", tc.Name)
+	standalone := withoutKubernetes(tc)
+	var kc kubernetes.Cluster
+	if !standalone {
+		if kc, err = r.clients.kubeCluster(ctx, r.Kubernetes, tcKey, creds); err != nil {
+			log.Error(err, "building Kubernetes client", "cluster", tc.Name)
+		}
+		rd, err := r.clients.reader(ctx, r.Readers, tcKey, creds)
+		if err != nil {
+			log.Error(err, "building reader for upgrade holds", "cluster", tc.Name)
+			obs.readerErr = err
+		}
+		obs.Kube, obs.Reader = kc, rd
 	}
-	obs.Kube = kc
-
-	rd, err := r.clients.reader(ctx, r.Readers, tcKey, creds)
-	if err != nil {
-		log.Error(err, "building reader for upgrade holds", "cluster", tc.Name)
-		obs.readerErr = err
-	}
-	obs.Reader = rd
 
 	previous := map[string]v1alpha1.NodeStatus{}
 	for _, n := range set.Status.Nodes {
@@ -92,7 +93,7 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 	readRecords := set.Spec.Mode == v1alpha1.ModeReconcile && approved.Digest == ds.Desired.Digest
 
 	for _, n := range ds.Nodes {
-		o, addr, note, target, ok := r.observeNode(ctx, tcl, kc, n.Node, previous[n.Node.Name].Address, ds.Resolved[n.Node.Name], comps)
+		o, addr, note, target, ok := r.observeNode(ctx, tcl, kc, standalone, n.Node, previous[n.Node.Name].Address, ds.Resolved[n.Node.Name], comps)
 		if target != nil {
 			obs.Targets[n.Node.Name] = target
 		}
@@ -128,10 +129,17 @@ func (r *MachineConfigSetReconciler) observe(ctx context.Context, set *v1alpha1.
 // moves the given components, and whether the node counts as observed. A node
 // whose Talos API answered with an error is left unobserved, so Decide does
 // not act on it. With components, the node is compared with the intermediate
-// configuration instead of the desired one.
-func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.Client, kc kubernetes.Cluster, n machineconfig.Node, previousAddr string, desired []byte, components []string) (rollout.Observation, string, string, []byte, bool) {
+// configuration instead of the desired one. A standalone node runs no
+// Kubernetes, so neither kc nor its etcd member is asked.
+func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.Client, kc kubernetes.Cluster, standalone bool, n machineconfig.Node, previousAddr string, desired []byte, components []string) (rollout.Observation, string, string, []byte, bool) {
 	var o rollout.Observation
-	o.EtcdMember = n.Role == machineconfig.RoleControlPlane
+	o.EtcdMember = !standalone && n.Role == machineconfig.RoleControlPlane
+	observeKube := func() string {
+		if standalone {
+			return ""
+		}
+		return r.observeKube(ctx, kc, n.Name, &o)
+	}
 
 	// A node whose address changes answers on the old address until the new configuration is applied.
 	addrs := []string{n.Address}
@@ -151,7 +159,7 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 		}
 	}
 	if errors.Is(err, talos.ErrUnreachable) {
-		r.observeKube(ctx, kc, n.Name, &o)
+		observeKube()
 		return o, "", "Talos API unreachable", nil, true
 	}
 	if err != nil {
@@ -161,7 +169,7 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 		// reported, and Decide sends it nothing.
 		if maint, perr := tcl.MaintenanceMode(ctx, addr); perr == nil && maint {
 			o.Maintenance = true
-			r.observeKube(ctx, kc, n.Name, &o)
+			observeKube()
 			return o, "", "Talos maintenance mode", nil, true
 		}
 		return o, addr, fmt.Sprintf("reading machine configuration: %v", err), nil, false
@@ -237,14 +245,18 @@ func (r *MachineConfigSetReconciler) observeNode(ctx context.Context, tcl talos.
 	if h, err := tcl.Health(ctx, addr); err != nil {
 		notes = append(notes, fmt.Sprintf("health: %v", err))
 	} else {
-		o.TalosHealthy = h.Stage == "running" && h.Ready && len(h.UnhealthyServices) == 0
+		o.TalosHealthy = h.Stage == "running" && h.Ready && len(h.UnhealthyServices) == 0 && len(h.UnhealthyContainers) == 0
+		o.KubernetesAbsent = !h.Kubernetes
+		if len(h.UnhealthyContainers) > 0 {
+			notes = append(notes, "containers not healthy: "+strings.Join(h.UnhealthyContainers, ", "))
+		}
 	}
 	if o.EtcdMember {
 		if o.EtcdHealthy, err = tcl.EtcdHealthy(ctx, addr); err != nil {
 			notes = append(notes, fmt.Sprintf("etcd: %v", err))
 		}
 	}
-	if note := r.observeKube(ctx, kc, n.Name, &o); note != "" {
+	if note := observeKube(); note != "" {
 		notes = append(notes, note)
 	}
 	if len(components) == 0 || o.StepError != "" {
@@ -293,6 +305,9 @@ func configChanges(res diff.Result) ([]v1alpha1.ConfigChange, int) {
 
 func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1alpha1.MachineConfigSet, tc *v1alpha1.TalosCluster, ds *desiredState, obs *observation) rollout.ClusterObservation {
 	log := ctrl.LoggerFrom(ctx)
+	if withoutKubernetes(tc) {
+		return r.observeStandalone(ctx, set, tc, ds, obs)
+	}
 	var c rollout.ClusterObservation
 
 	// Without the Kubernetes API, assume every node is unavailable so the budget blocks disruption.
@@ -349,6 +364,36 @@ func (r *MachineConfigSetReconciler) observeCluster(ctx context.Context, set *v1
 	} else {
 		c.Holds = upgradeHolds(ctx, obs.Reader)
 	}
+	return c
+}
+
+func withoutKubernetes(tc *v1alpha1.TalosCluster) bool {
+	return tc.Spec.Kubernetes == v1alpha1.KubernetesNone
+}
+
+// observeStandalone is observeCluster for nodes that run no Kubernetes. The
+// budget counts the nodes of this set whose Talos health is not good, since
+// no API lists the others.
+func (r *MachineConfigSetReconciler) observeStandalone(ctx context.Context, set *v1alpha1.MachineConfigSet, tc *v1alpha1.TalosCluster, ds *desiredState, obs *observation) rollout.ClusterObservation {
+	c := rollout.ClusterObservation{NoKubernetes: true, Remote: true, ChecksPassing: true}
+	if len(set.Spec.Rollout.HealthChecks.Checks) > 0 {
+		c.ChecksPassing = false
+		c.ChecksMessage = "spec.rollout.healthChecks.checks reads Kubernetes objects, and the TalosCluster has kubernetes None"
+	}
+	for _, n := range ds.Nodes {
+		o := obs.Nodes[n.Node.Name]
+		// A node not installed yet is out of service without being disrupted.
+		st := nodeStatusOf(set, n.Node.Name)
+		if o.TalosHealthy || o.Maintenance || (st != nil && st.Phase == v1alpha1.NodeAwaitingNode) {
+			continue
+		}
+		c.Unavailable = append(c.Unavailable, n.Node.Name)
+	}
+	holds, err := r.leases.holds(ctx, tc.Name, holderIdentity(set))
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "checking disruption lease")
+	}
+	c.HoldsLease = holds
 	return c
 }
 

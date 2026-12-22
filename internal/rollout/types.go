@@ -96,8 +96,12 @@ type Observation struct {
 	BootID string
 	// TalosVersion the node runs, such as v1.14.1, empty when unknown.
 	TalosVersion string
-	// TalosHealthy is true when the stage is running and all services are healthy.
+	// TalosHealthy is true when the stage is running and all services and all
+	// containers Talos runs are healthy.
 	TalosHealthy bool
+	// KubernetesAbsent is true when the node's service list was read and holds
+	// neither the kubelet nor etcd. Only read with ClusterObservation.NoKubernetes.
+	KubernetesAbsent bool
 
 	// KubeReady is true when the Kubernetes Node is Ready without problems.
 	KubeReady bool
@@ -155,6 +159,11 @@ type ApprovalRecord struct {
 
 // ClusterObservation is what the controller saw of the cluster as a whole.
 type ClusterObservation struct {
+	// NoKubernetes is true when the TalosCluster says its nodes run no
+	// Kubernetes. Decide then skips the cordon, the drain, the Node and the
+	// etcd checks, and holds while a node contradicts it. The controller lists
+	// in Unavailable the nodes whose Talos health is not good.
+	NoKubernetes bool
 	// Unavailable lists nodes of the cluster that are not ready, including nodes
 	// outside this MachineConfigSet. Used against the disruption budget.
 	Unavailable []string

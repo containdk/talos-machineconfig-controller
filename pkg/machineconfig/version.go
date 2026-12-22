@@ -10,6 +10,9 @@ import (
 
 var (
 	versionTag = regexp.MustCompile(`:v(\d+\.\d+\.\d+)`)
+	// A node reports a Talos pre-release with its suffix, so the suffix is
+	// part of the version, unlike a site build suffix.
+	talosTag = regexp.MustCompile(`:(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)`)
 	// The loader quotes offending values, and a resolved configuration holds secrets.
 	errLoad = errors.New("the machine configuration does not load")
 )
@@ -17,13 +20,18 @@ var (
 // TalosVersion returns the Talos version a resolved configuration was composed
 // for, read from the tag of its installer image, see InstallerImage. It
 // returns "" when the image names no version. The version is the leading
-// vX.Y.Z of the tag, so a site build suffix such as v1.13.5-1 gives v1.13.5.
+// vX.Y.Z of the tag with an alpha, beta or rc suffix as Talos tags its
+// pre-releases, so v1.15.0-rc.0 stays as it is and a site build suffix such
+// as v1.13.5-1 gives v1.13.5.
 func TalosVersion(resolved []byte) (string, error) {
 	image, err := InstallerImage(resolved)
 	if err != nil {
 		return "", err
 	}
-	return versionOf(image), nil
+	if m := talosTag.FindStringSubmatch(image); m != nil {
+		return m[1], nil
+	}
+	return "", nil
 }
 
 // InstallerImage returns the installer image a resolved configuration names:

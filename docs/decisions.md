@@ -1197,6 +1197,57 @@ Nodes with run-once extension services can take live changes.
 A run-once service that failed still blocks verification, because Talos reports it as `Failed`.
 A long-running service that exits cleanly is not caught by this check, but Talos restarts a service whose restart policy asks for it, and that service is then not `Finished`.
 
+## 48. A TalosCluster says explicitly that its nodes run no Kubernetes
+
+**Context.**
+Talos can run containers on nodes without the kubelet and etcd.
+The controller took a missing kubeconfig to mean the cluster it runs in, and every rollout waited for a ready Node, a drain and etcd members, so it could not manage such nodes.
+
+**Decision.**
+`spec.kubernetes` on `TalosCluster` is `Enabled`, the default, or `None`.
+With `None`, `Decide` skips the cordon, the drain, and the Node, API server and etcd checks, and the disruption budget counts the nodes of the set whose Talos health is not good.
+The controller does not infer the mode from the node: an unreadable service list must never be taken for a node that is safe to reboot undrained.
+It checks the declaration instead, and holds every new change while a node lists a kubelet or etcd service, while its services cannot be read, or while its configuration names a Kubernetes image.
+The approval, the dry run, the try and commit, the window and the lease are unchanged.
+
+**Consequences.**
+The safety rule that a node is drained before a reboot holds for every node that has pods.
+A reboot of a standalone node interrupts its containers.
+CEL health checks read Kubernetes objects, so with `None` a set that has them never passes them.
+See [standalone.md][standalone].
+
+## 49. Container state is part of Talos health, and ContainerConfig is live
+
+**Context.**
+`ContainerConfig` was classified `Reboot` because it had not been traced.
+Talos v1.14.8 and v1.15.0-rc.0 both reconcile it on a running node.
+A live change is committed once the node is healthy, and Talos health did not look at containers.
+Talos keeps the old container running while it pulls a changed image, so its state alone looks healthy even when the new image does not exist.
+
+**Decision.**
+`ContainerConfig` and `InlineDataVolumeConfig` are `Live`.
+Talos health also requires every declared container to be healthy with its current image pulled, on every cluster.
+On Talos 1.14, which has no `ContainerStatus` resource, the newest instance must be running.
+
+**Consequences.**
+A container change that does not come up is not committed, and the node reverts it.
+A container that is already broken blocks other changes to its node until it is fixed, as a broken service does.
+On Talos 1.14 a container that runs once and exits counts as unhealthy, because Talos 1.14 restarts it.
+
+## 50. A pre-release suffix is part of a Talos version
+
+**Context.**
+The version of an installer image was the leading vX.Y.Z of its tag, while a node on a pre-release reports `v1.15.0-rc.0`.
+An upgrade to a pre-release therefore booted the right version and was then reported as a fallback.
+
+**Decision.**
+An `-alpha.N`, `-beta.N` or `-rc.N` suffix is kept, and a pre-release orders before its release.
+Any other suffix is still dropped as a site build suffix.
+Kubernetes versions are read as before, without a suffix.
+
+**Consequences.**
+`machineconfig.TalosVersion` returns the suffix for a pre-release image, which other importers of the package see too.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [metrics]: metrics.md
@@ -1204,3 +1255,4 @@ A long-running service that exits cleanly is not caught by this check, but Talos
 [skew]: https://kubernetes.io/releases/version-skew-policy/
 [reboot-classification]: reboot-classification.md
 [security]: security.md
+[standalone]: standalone.md

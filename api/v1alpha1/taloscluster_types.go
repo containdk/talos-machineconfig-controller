@@ -30,7 +30,19 @@ type DisruptionBudget struct {
 	MaxUnavailable int32 `json:"maxUnavailable,omitempty"`
 }
 
+// KubernetesMode says whether the nodes of a Talos cluster run Kubernetes.
+// +kubebuilder:validation:Enum=Enabled;None
+type KubernetesMode string
+
+const (
+	// KubernetesEnabled is a cluster whose nodes run the kubelet.
+	KubernetesEnabled KubernetesMode = "Enabled"
+	// KubernetesNone is a set of Talos nodes that run neither the kubelet nor etcd.
+	KubernetesNone KubernetesMode = "None"
+)
+
 // TalosClusterSpec describes how to reach one Talos cluster.
+// +kubebuilder:validation:XValidation:rule="!(has(self.kubernetes) && self.kubernetes == 'None' && has(self.kubeconfigSecretRef))",message="kubeconfigSecretRef cannot be set when kubernetes is None"
 type TalosClusterSpec struct {
 	// TalosconfigSecretRef holds the mTLS client configuration for the Talos API.
 	// The key defaults to "talosconfig".
@@ -39,6 +51,15 @@ type TalosClusterSpec struct {
 	// Context selects a context in the talosconfig. Empty means the current context.
 	// +optional
 	Context string `json:"context,omitempty"`
+
+	// Kubernetes says whether the nodes run Kubernetes. With None the controller
+	// calls no Kubernetes API for the cluster, neither cordons nor drains, checks
+	// no etcd member, and takes node health from the Talos API alone: the
+	// services and the containers Talos runs. It holds every change while a node
+	// turns out to run the kubelet or etcd.
+	// +kubebuilder:default=Enabled
+	// +optional
+	Kubernetes KubernetesMode `json:"kubernetes,omitempty"`
 
 	// KubeconfigSecretRef holds a kubeconfig for the cluster's Kubernetes API.
 	// The key defaults to "kubeconfig". Omit it for the cluster the controller runs in.

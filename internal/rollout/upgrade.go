@@ -214,7 +214,7 @@ func (d *decider) upgrading(n *v1alpha1.NodeStatus) bool {
 func (d *decider) recoverUpgrade(n *v1alpha1.NodeStatus) bool {
 	u := n.Upgrade
 	obs, ok := d.reachable(n)
-	if ok && obs.TalosHealthy && obs.TalosVersion == u.To && obs.KubeReady {
+	if ok && obs.TalosHealthy && obs.TalosVersion == u.To && d.kubeReady(obs) {
 		u.Done = true
 		// The upgrade's reboot is done; the configuration may need its own,
 		// and the re-issue rule counts reboots per change.
@@ -237,7 +237,7 @@ func (d *decider) recoverUpgrade(n *v1alpha1.NodeStatus) bool {
 		why = "Talos services not healthy"
 	case obs.TalosVersion == "":
 		why = "Talos version unknown"
-	case !obs.KubeReady:
+	case !d.kubeReady(obs):
 		why = "Kubernetes node not Ready"
 	}
 	if d.since(n.PhaseStartTime) >= d.t.healthTimeout {

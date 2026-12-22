@@ -34,6 +34,11 @@ func TestTalosVersion(t *testing.T) {
 			want: "v1.13.5",
 		},
 		{
+			name: "pre-release suffix is part of the version",
+			cfg:  strings.ReplaceAll(base, tag, ":v1.15.0-rc.0@sha256:"+strings.Repeat("a", 64)),
+			want: "v1.15.0-rc.0",
+		},
+		{
 			name: "machine.install of the v1alpha1 document wins when present",
 			cfg: strings.Replace(strings.ReplaceAll(base, tag, ":latest"),
 				"machine:\n", "machine:\n    install:\n        image: ghcr.io/example/installer:v1.14.3\n", 1),
