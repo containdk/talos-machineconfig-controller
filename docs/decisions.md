@@ -1248,6 +1248,25 @@ Kubernetes versions are read as before, without a suffix.
 **Consequences.**
 `machineconfig.TalosVersion` returns the suffix for a pre-release image, which other importers of the package see too.
 
+## 51. The oneshot command runs the reconciler over a state file
+
+**Context.**
+A site with standalone Talos nodes may have no Kubernetes cluster to run the controller in.
+A second implementation of the rollout for such sites would drift from the first in the code that can reboot a node.
+
+**Decision.**
+`oneshot` runs `MachineConfigSetReconciler` itself, unchanged.
+The reconciler reaches Kubernetes only through `client.Client`, so the command gives it one that keeps the objects in a map and writes the set, its snapshot and its lease to a local file.
+A status write is still on disk before the action it announces.
+Secrets are read from files into memory and are never written to the state file.
+The store implements the calls the reconciler makes and refuses any other.
+`apply` repeats the reconcile until every node is in sync or the rollout needs an operator, because a live change is tried, watched and committed in separate reconciles.
+
+**Consequences.**
+Every safety rule holds as in the controller, including the hold after a takeover: each run is a new process, so a run that starts while a node is going down holds the rollout until `--resume`, unless the node is the only control plane and comes back at its target.
+A new client call in the reconciler has to be added to the store, and its tests fail until it is.
+The command does not watch: drift is found when it runs.
+
 [architecture]: architecture.md
 [contain]: contain.md
 [metrics]: metrics.md
