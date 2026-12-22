@@ -16,8 +16,10 @@ No rule here depends on a file outside this repository.
 | `api/v1alpha1/` | `TalosCluster` and `MachineConfigSet`. `zz_generated.deepcopy.go` is generated. |
 | `cmd/controller/` | The controller binary. |
 | `cmd/compose/` | The `compose` command, which writes the configuration layout from Talos patches. |
+| `cmd/oneshot/` | The `oneshot` command, which applies configuration to nodes without Kubernetes from local files. |
 | `pkg/machineconfig/` | The contract: layout, token grammar, secret field paths, tokenization, resolution, composition. |
 | `internal/controller/` | The reconcilers. They observe, call `rollout.Decide`, persist status, then execute actions. |
+| `internal/oneshot/` | Runs the reconciler for `cmd/oneshot`, with a state file in place of the API server. |
 | `internal/rollout/` | `Decide`: the pure rollout state machine. |
 | `internal/diff/` | Comparison of desired and active configuration, and classification of each changed path. |
 | `internal/imageref/` | Splits a container image reference into repository, tag and digest, for the pinned Talos installer. |

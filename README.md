@@ -59,6 +59,7 @@ per-node Talos patches ─> compose (or any tool that writes the same layout)
 [docs/architecture.md][architecture] describes the components and the reconcile flow.
 [docs/contract.md][contract] describes the layout in Git and the cluster Secret.
 [docs/standalone.md][standalone] describes Talos nodes that run containers without Kubernetes.
+[docs/oneshot.md][oneshot] describes the `oneshot` command, which applies configuration to such nodes without a controller.
 
 ## 4. API
 
@@ -173,5 +174,6 @@ Apache License 2.0, see [LICENSE][licence].
 [samples]: config/samples/
 [security]: docs/security.md
 [security-policy]: SECURITY.md
+[oneshot]: docs/oneshot.md
 [standalone]: docs/standalone.md
 [tuppr]: https://github.com/home-operations/tuppr

@@ -3,6 +3,8 @@
 Talos can run containers from `ContainerConfig` documents on a node that runs neither the kubelet nor etcd, from 1.14, and officially from 1.15.
 This document describes how the controller handles such nodes, here called standalone nodes.
 
+Without a cluster to run the controller in, use the [oneshot][oneshot] command, which does the same from files.
+
 ## 1. Declare it
 
 Set `spec.kubernetes: None` on the `TalosCluster`:
@@ -86,5 +88,6 @@ The same source builds with either library, and it reads container state from no
 | `healthCheck`, `InlineDataVolumeConfig` | Do not exist | Need a controller built with the 1.15 library |
 
 [contract]: contract.md
+[oneshot]: oneshot.md
 [decisions]: decisions.md
 [reboot-classification]: reboot-classification.md
