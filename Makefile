@@ -70,6 +70,25 @@ test-e2e: ## Run the end-to-end tests against a disposable Talos cluster.
 	go test -c -tags e2e -o bin/e2e.test ./test/e2e
 	cd test/e2e && $(E2E_SUDO) env $(E2E_ENV) ../../bin/e2e.test -test.v -test.count=1 -test.timeout=$(E2E_TIMEOUT)
 
+# The Talos release the node ends on. The controller upgrades only to a release
+# its library knows, so 1.15 builds the same source with the library of 1.15.
+E2E_TALOS ?= 1.14
+E2E_MACHINERY_1.15 = v1.15.0-rc.0
+E2E_MACHINERY = $(E2E_MACHINERY_$(E2E_TALOS))
+E2E_MODFILE = $(CURDIR)/bin/e2e/talos-$(E2E_TALOS).mod
+
+.PHONY: test-e2e-standalone
+test-e2e-standalone: ## Run oneshot against one Talos VM without Kubernetes. Needs QEMU, not root. E2E_TALOS=1.15 upgrades to 1.15.
+ifneq ($(E2E_MACHINERY),)
+	mkdir -p $(dir $(E2E_MODFILE))
+	cp go.mod $(E2E_MODFILE)
+	cp go.sum $(E2E_MODFILE:.mod=.sum)
+	go mod edit -require=github.com/siderolabs/talos/pkg/machinery@$(E2E_MACHINERY) $(E2E_MODFILE)
+	go mod tidy -modfile=$(E2E_MODFILE)
+endif
+	$(if $(E2E_MACHINERY),GOFLAGS=-modfile=$(E2E_MODFILE)) E2E_TALOS=$(E2E_TALOS) \
+		go test -tags e2e -count=1 -v -timeout=30m ./test/e2e/standalone
+
 .PHONY: test-e2e-clean
 test-e2e-clean: ## Remove the clusters, VMs, containers and work directories e2e runs left behind. DRY_RUN=1 lists them.
 	sudo env PATH="$$PATH" DRY_RUN=$(DRY_RUN) FORCE=$(FORCE) TMPDIR="$$TMPDIR" hack/e2e-clean.sh

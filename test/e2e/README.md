@@ -7,6 +7,7 @@ They sit behind the `e2e` build tag, so `make test` leaves them out.
 make test-e2e                                               # Docker, a few minutes
 make test-e2e E2E_PROVISIONER=qemu                          # QEMU, adds the reboot scenarios, asks for sudo
 make test-e2e E2E_PROVISIONER=qemu E2E_CONTROL_PLANES=3     # QEMU, three control planes, about 90 minutes
+make test-e2e-standalone                                    # one QEMU VM without Kubernetes, no root, section 7
 ```
 
 ## 1. What a run does
@@ -145,3 +146,48 @@ GitHub's standard Linux runner has KVM, so it runs QEMU.
 
 The job `QEMU, three control planes` has the same triggers, but runs only when the repository variable `E2E_LARGE_RUNNER` names a runner label.
 Four 2 GiB VMs do not fit in the standard runner of a private repository, so it needs a larger Linux runner with at least 4 CPUs and 16 GB of memory, which an organization administrator creates.
+
+The job `Standalone` runs `make test-e2e-standalone` on the same triggers as the Docker job.
+
+## 7. A standalone node
+
+`make test-e2e-standalone` runs the `oneshot` command against one Talos node without Kubernetes, in `standalone/`.
+It shares nothing with the tests above: no controller, no Docker, no `talosctl` and no `kubectl`.
+
+It runs in two forms, and CI runs both:
+
+| Command | Upgrade | Talos library of the build |
+| :--- | :--- | :--- |
+| `make test-e2e-standalone` | v1.14.7 to v1.14.8 | 1.14, from `go.mod` |
+| `make test-e2e-standalone E2E_TALOS=1.15` | v1.14.7 to v1.15.0-rc.0 | v1.15.0-rc.0, from a copy of `go.mod` in `bin/e2e` |
+
+The second needs its own build, because the controller upgrades only to a release its library knows.
+
+The test boots one QEMU virtual machine on user networking, which needs no root, and removes it at the end.
+The machine takes 2 CPUs, 2 GiB of memory and up to 8 GB of disk, and its ports are forwarded to free ports on 127.0.0.1.
+It needs QEMU, KVM on Linux, and internet access for the installation media, the installers and the container image.
+
+Each step starts from the state the one before left.
+The container serves a page, which the test reads from the host after every change.
+
+| Step | Checks |
+| :--- | :--- |
+| Provision | The node installs Talos v1.14.7 and runs one busybox container, with no kubelet and no etcd. |
+| In sync | `plan` finds nothing to apply. |
+| Live change | `apply` changes the container's arguments. The page changes, the change is persisted, and the boot ID stays. |
+| Image that does not exist | `apply` fails, names the container, and persists nothing. The node reverts the change by itself. With the state file moved away, as [oneshot.md](../../docs/oneshot.md) section 3.1 describes, the corrected configuration applies without a reboot. |
+| Upgrade without approval | `apply` exits with 3, and the node still runs the old version. |
+| Approved upgrade | The node boots the new version, and the container serves its page again. |
+| In sync, and a live change on the new version | As above. |
+
+It does not use Docker, because Talos in a container has no boot ID and refuses a reboot, an upgrade and writes to META.
+The controller needs the boot ID to commit a live change, and META to record an approval, so neither a live change nor an upgrade can finish there.
+
+| Variable | Default | Does |
+| :--- | :--- | :--- |
+| `E2E_TALOS` | `1.14` | The Talos release the node is upgraded to, `1.14` or `1.15`. |
+| `E2E_WORKDIR` | a temporary directory, removed after the run | Where the state, the logs and the node's secrets go. |
+| `E2E_CACHE` | `bin/e2e` | Where the installation media is kept between runs. |
+
+`console.log` in the work directory is the node's console, and `oneshot.log` the log of every `oneshot` run.
+The other files hold the throwaway node's secrets.

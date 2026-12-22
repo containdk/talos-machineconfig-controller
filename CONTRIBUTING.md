@@ -23,6 +23,7 @@ The Makefile installs its other tools into `bin/tools` at pinned versions.
 | `make lint` | golangci-lint with `.golangci.yml`. |
 | `make generate manifests` | DeepCopy methods, CRDs and RBAC. Commit the output; CI fails when it differs. |
 | `make test-e2e` | A disposable Talos cluster in Docker, `talosctl` and `kubectl` required. See [test/e2e/README.md](test/e2e/README.md). |
+| `make test-e2e-standalone` | `oneshot` against one Talos VM without Kubernetes. QEMU required, root not. |
 
 Run `make test` and `make lint` before you open a pull request.
 Run `make test-e2e` when you change how the controller talks to Talos or Kubernetes: envtest runs as cluster administrator and fakes Talos, so RBAC, cache scope and Talos behaviour only show there.
