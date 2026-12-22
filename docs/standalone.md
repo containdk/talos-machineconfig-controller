@@ -1,6 +1,6 @@
 # Talos without Kubernetes
 
-Talos 1.14 and later can run containers from `ContainerConfig` documents on a node that runs neither the kubelet nor etcd.
+Talos can run containers from `ContainerConfig` documents on a node that runs neither the kubelet nor etcd, from 1.14, and officially from 1.15.
 This document describes how the controller handles such nodes, here called standalone nodes.
 
 ## 1. Declare it
@@ -73,6 +73,17 @@ A container that was already unhealthy before a change keeps the change from pas
 `ContainerConfig` and `InlineDataVolumeConfig` are applied live, see [reboot-classification.md][reboot-classification] section 6.
 Changing what a container runs replaces the running container, so expect a short interruption of that container.
 Volume documents such as `UserVolumeConfig` still need a reboot.
+
+## 6. Talos 1.14 and 1.15
+
+The controller is built with the Talos library of the release `go.mod` names, now 1.14.
+It upgrades a node only to a release that library knows, so a step to 1.15 is held with "upgrade the controller first" until the library moves to 1.15.
+The same source builds with either library, and it reads container state from nodes of both releases.
+
+| | Talos 1.14 | Talos 1.15 |
+| :--- | :--- | :--- |
+| Container health | Its image is pulled and its newest instance runs | `ContainerStatus` as well, with the container's `healthCheck` |
+| `healthCheck`, `InlineDataVolumeConfig` | Do not exist | Need a controller built with the 1.15 library |
 
 [contract]: contract.md
 [decisions]: decisions.md

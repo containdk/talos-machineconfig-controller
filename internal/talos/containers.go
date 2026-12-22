@@ -2,6 +2,7 @@ package talos
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -10,7 +11,25 @@ import (
 	"github.com/cosi-project/runtime/pkg/safe"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/siderolabs/talos/pkg/machinery/resources/containers"
+	"go.yaml.in/yaml/v4"
 )
+
+// containerStatusType is new in Talos 1.15. It is named here because the
+// controller also reads it when built with the library of Talos 1.14.
+const containerStatusType = resource.Type("ContainerStatuses.containers.talos.dev")
+
+// containerFields are the fields read from the container resources. They are
+// read as YAML: their Go types differ between Talos 1.14 and 1.15, and a node
+// may run either.
+type containerFields struct {
+	id string
+
+	Phase       string   `yaml:"phase"`
+	ContainerID string   `yaml:"containerID"`
+	Generation  uint64   `yaml:"generation"`
+	Health      string   `yaml:"health"`
+	WaitingFor  []string `yaml:"waitingFor"`
+}
 
 // unhealthyContainers lists the declared containers that do not run as
 // declared. Talos keeps the old instance running while it pulls a changed
@@ -22,19 +41,19 @@ func unhealthyContainers(ctx context.Context, st state.State) ([]string, error) 
 		return nil, err
 	}
 
-	specs, err := safe.StateListAll[*containers.ContainerSpec](ctx, st)
-	if err != nil || specs.Len() == 0 {
+	specs, err := listContainers(ctx, st, containers.ContainerSpecType)
+	if err != nil || len(specs) == 0 {
 		return nil, err
 	}
 
-	images, err := safe.StateListAll[*containers.ContainerImageStatus](ctx, st)
+	images, err := listContainers(ctx, st, containers.ContainerImageStatusType)
 	if err != nil {
 		return nil, err
 	}
 
 	pulled := map[string]bool{}
-	for img := range images.All() {
-		pulled[img.Metadata().ID()] = img.TypedSpec().Phase == containers.ContainerImagePhaseReady
+	for _, img := range images {
+		pulled[img.id] = img.Phase == "ready"
 	}
 
 	running, err := healthyContainers(ctx, st)
@@ -44,9 +63,9 @@ func unhealthyContainers(ctx context.Context, st state.State) ([]string, error) 
 
 	var out []string
 
-	for spec := range specs.All() {
-		if id := spec.Metadata().ID(); !pulled[id] || !running[id] {
-			out = append(out, id)
+	for _, spec := range specs {
+		if !pulled[spec.id] || !running[spec.id] {
+			out = append(out, spec.id)
 		}
 	}
 
@@ -58,41 +77,69 @@ func unhealthyContainers(ctx context.Context, st state.State) ([]string, error) 
 func healthyContainers(ctx context.Context, st state.State) (map[string]bool, error) {
 	out := map[string]bool{}
 
-	hasStatus, err := registered(ctx, st, containers.ContainerStatusType)
+	hasStatus, err := registered(ctx, st, containerStatusType)
 	if err != nil {
 		return nil, err
 	}
 
 	if hasStatus {
-		statuses, err := safe.StateListAll[*containers.ContainerStatus](ctx, st)
+		statuses, err := listContainers(ctx, st, containerStatusType)
 		if err != nil {
 			return nil, err
 		}
 
-		for s := range statuses.All() {
+		for _, s := range statuses {
 			// A container waiting for a dependency keeps the health of the
 			// instance its new configuration is to replace.
-			out[s.Metadata().ID()] = s.TypedSpec().Health == containers.ContainerHealthHealthy && len(s.TypedSpec().WaitingFor) == 0
+			out[s.id] = s.Health == "healthy" && len(s.WaitingFor) == 0
 		}
 
 		return out, nil
 	}
 
-	instances, err := safe.StateListAll[*containers.ContainerInstanceStatus](ctx, st)
+	instances, err := listContainers(ctx, st, containers.ContainerInstanceStatusType)
 	if err != nil {
 		return nil, err
 	}
 
 	newest := map[string]uint64{}
 
-	for i := range instances.All() {
-		s := i.TypedSpec()
+	for _, s := range instances {
 		if g, seen := newest[s.ContainerID]; seen && g > s.Generation {
 			continue
 		}
 
 		newest[s.ContainerID] = s.Generation
-		out[s.ContainerID] = s.Phase == containers.ContainerInstancePhaseRunning
+		out[s.ContainerID] = s.Phase == "running"
+	}
+
+	return out, nil
+}
+
+func listContainers(ctx context.Context, st state.State, t resource.Type) ([]containerFields, error) {
+	list, err := st.List(ctx, resource.NewMetadata(containers.NamespaceName, t, "", resource.VersionUndefined),
+		state.WithListUnmarshalOptions(state.WithSkipProtobufUnmarshal()))
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]containerFields, 0, len(list.Items))
+
+	for _, r := range list.Items {
+		f := containerFields{id: r.Metadata().ID()}
+
+		// The spec may hold environment values, so an error names the type
+		// and never the content.
+		b, err := yaml.Marshal(r.Spec())
+		if err != nil {
+			return nil, fmt.Errorf("the %s resource of container %s cannot be read", t, f.id)
+		}
+
+		if err := yaml.Unmarshal(b, &f); err != nil {
+			return nil, fmt.Errorf("the %s resource of container %s has an unknown form", t, f.id)
+		}
+
+		out = append(out, f)
 	}
 
 	return out, nil

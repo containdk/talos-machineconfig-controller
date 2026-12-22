@@ -130,7 +130,7 @@ func TestCompareVersionsPreRelease(t *testing.T) {
 		assert.Equal(t, tt.ok, ok, "%s %s", tt.a, tt.b)
 		assert.Equal(t, tt.want, got, "%s %s", tt.a, tt.b)
 	}
-	assert.Empty(t, talosStepProblem("v1.14.8", "v1.15.0-rc.0"))
+	assert.Empty(t, talosStepProblem("v1.13.8", "v1.14.0-rc.0"))
 }
 
 func TestTalosProblemNamesTheContainers(t *testing.T) {
