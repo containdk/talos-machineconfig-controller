@@ -132,3 +132,8 @@ func TestCompareVersionsPreRelease(t *testing.T) {
 	}
 	assert.Empty(t, talosStepProblem("v1.14.8", "v1.15.0-rc.0"))
 }
+
+func TestTalosProblemNamesTheContainers(t *testing.T) {
+	assert.Equal(t, "Talos services not healthy", talosProblem(Observation{}))
+	assert.Equal(t, "containers not healthy: db, web", talosProblem(Observation{UnhealthyContainers: []string{"db", "web"}}))
+}

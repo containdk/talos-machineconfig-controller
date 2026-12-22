@@ -753,7 +753,7 @@ func (d *decider) recovering(n *v1alpha1.NodeStatus) bool {
 	switch {
 	case !ok:
 	case !obs.TalosHealthy:
-		why = "Talos services not healthy"
+		why = talosProblem(obs)
 	case !d.kubeReady(obs):
 		why = "Kubernetes node not Ready"
 	}
@@ -816,6 +816,15 @@ func (d *decider) verifying(n *v1alpha1.NodeStatus) bool {
 	return d.complete(n)
 }
 
+// talosProblem says why a node that answers is not healthy. It names the
+// containers, since a mistake in one is the operator's to fix.
+func talosProblem(obs Observation) string {
+	if len(obs.UnhealthyContainers) > 0 {
+		return "containers not healthy: " + strings.Join(obs.UnhealthyContainers, ", ")
+	}
+	return "Talos services not healthy"
+}
+
 func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) string {
 	switch {
 	case !seen || !obs.TalosReachable:
@@ -823,7 +832,7 @@ func (d *decider) unhealthy(n *v1alpha1.NodeStatus, obs Observation, seen bool) 
 	case !obs.InSync:
 		return "active configuration differs from the desired one"
 	case !obs.TalosHealthy:
-		return "Talos services not healthy"
+		return talosProblem(obs)
 	case !d.kubeReady(obs):
 		return "Kubernetes node not Ready"
 	case !d.in.Cluster.ChecksPassing:
