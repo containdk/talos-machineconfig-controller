@@ -3,7 +3,7 @@ module github.com/containdk/talos-machineconfig-controller
 go 1.27.2
 
 require (
-	cel.dev/cel-go v0.33.4
+	cel.dev/cel-go v0.33.5
 	github.com/cosi-project/runtime v1.17.1
 	github.com/fluxcd/pkg/apis/meta v1.40.0
 	github.com/fluxcd/source-controller/api v1.10.3
